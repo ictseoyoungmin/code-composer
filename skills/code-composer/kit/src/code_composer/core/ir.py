@@ -33,6 +33,9 @@ def validate_ir(ir: dict[str, Any]) -> None:
     _require(isinstance(meta.get("global_seed"), int), "meta.global_seed must be int")
     _require(transport.get("bpm", 0) > 0, "transport.bpm must be > 0")
     _require(transport.get("beats_per_bar", 0) > 0, "transport.beats_per_bar must be > 0")
+    beat_unit = transport.get("beat_unit", 4)
+    _require(type(beat_unit) is int and beat_unit in (1, 2, 4, 8, 16, 32),
+             "transport.beat_unit must be 1, 2, 4, 8, 16 or 32")
     _require(isinstance(tonal.get("root"), str), "tonal.root must be string")
     _require(isinstance(tonal.get("scale"), str), "tonal.scale must be string")
 

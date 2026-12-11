@@ -281,3 +281,153 @@ def test_resolve_for_midi_realizes_performance_when_present():
     assert resolved.get("performance_resolved") is True
     lead = next(t for t in resolved["tracks"] if t["id"] == "lead")
     assert any("performance" in event for event in lead["events"])
+
+
+def test_composer_first_midi_and_standalone_tracks_cover_all_production_examples(tmp_path):
+    import runpy
+
+    from code_composer.execution import (
+        compile_performance_score_to_render_ir, lower_song_to_execution_plan,
+        realize_instrument_mechanics,
+    )
+    from code_composer.export.delivery import export_per_track_midi
+
+    cases = [
+        (_load(f"examples/{path}/song.json"), _load(f"examples/{path}/performance_score.json"))
+        for path in (
+            "cr03/quiet_thread", "cr03/lantern_current", "cr07/copper_lines",
+            "cr07/blue_relay", "cr07/glass_courtyard", "cr08/silk_afterimage",
+        )
+    ]
+    guitar = runpy.run_path(str(ROOT / "tools/render_ag09_integration_track.py"))
+    song = guitar["build_song"]()
+    cases.append((song, guitar["build_score"](song)))
+    for index, (song, score) in enumerate(cases):
+        plan = lower_song_to_execution_plan(song)
+        ir = realize_instrument_mechanics(compile_performance_score_to_render_ir(plan, score), plan)
+        data, manifest, _ = midi_bytes(ir)
+        assert data == midi_bytes(ir, resolve=False)[0]
+        full = _parse_smf(data)["tracks"]
+        directory = tmp_path / str(index)
+        parts = export_per_track_midi(ir, directory)["tracks"]
+        assert len(parts) == len(ir["tracks"]) == len(full) - 1
+        for track, part, events in zip(ir["tracks"], parts, full[1:]):
+            expected = track["events"]
+            assert part["note_events"] == sum("midi" in e or "drum" in e for e in expected)
+            assert part["omitted_events"] == sum(e.get("event_type") == "instrument_action" for e in expected)
+            assert bool(part["cc64_events"]) == any(e.get("event_type") == "piano_control" for e in expected)
+            isolated = _parse_smf((directory / part["file"]).read_bytes())["tracks"][1]
+            # Standalone SMFs can assign their own channel. Timing and messages must match.
+            def messages(rows):
+                return [(e[0], e[2] & 0xF0, *e[3:]) for e in rows if e[1] == "midi"]
+            assert messages(isolated) == messages(events)
+            assert sum(m[1] == 0x90 for m in messages(events)) == part["note_events"]
+            assert sum(m[1:3] == (0xB0, 64) for m in messages(events)) == part["cc64_events"]
+    assert manifest["omitted_events"] == 15
+    assert {x["name"] for x in manifest["tracks"][0]["omissions"]} == {"body_tap", "string_slap", "top_slap"}
+
+
+def test_cc64_preserves_half_pedal_curve_and_subtick_lift_order():
+    from code_composer.presets import materialize_preset
+
+    ir = _load("skills/code-composer/kit/fixtures/synthetic-minimal-ir.json")
+    ir["instruments"]["probe"] = materialize_preset("piano.concert_grand_natural")
+    ir["tracks"][0]["events"] = [
+        {"midi": 60, "start_beat": 0, "duration_beats": 1},
+        {"midi": 60, "start_beat": 1, "duration_beats": 1},
+        {"event_type": "piano_control", "control": "sustain_pedal", "start_beat": 0,
+         "duration_beats": 1, "points": [
+             {"offset_beats": 0, "position": 0},
+             {"offset_beats": 0.5, "position": 0.5},
+             {"offset_beats": 0.9999, "position": 1},
+             {"offset_beats": 1, "position": 0},
+         ]},
+    ]
+    data, _, _ = midi_bytes(ir)
+    rows = _parse_smf(data)["tracks"][1]
+    assert (480, "midi", 0xB0, 64, 64) in rows
+    assert [e[2:] for e in rows if e[0] == 960] == [
+        (0x80, 60, 0), (0xB0, 64, 127), (0xB0, 64, 0), (0x90, 60, 102),
+    ]
+
+
+def test_six_eight_survives_song_lowering_and_preserves_audio_wall_time():
+    from code_composer.core.song import song_fingerprint
+    from code_composer.execution import compile_performance_score_to_render_ir, lower_song_to_execution_plan
+
+    song = _load("examples/cr03/quiet_thread/song.json")
+    score = _load("examples/cr03/quiet_thread/performance_score.json")
+    song["transport"] = {"bpm": 96, "meter": {"beats_per_bar": 6, "beat_unit": 8}}
+    song["locks"]["bpm"] = 96
+    score["source_song"]["fingerprint"] = song_fingerprint(song)
+    ir = compile_performance_score_to_render_ir(lower_song_to_execution_plan(song), score)
+    assert ir["transport"]["beat_unit"] == 8
+    data, manifest, _ = midi_bytes(ir)
+    conductor, piano, _ = _parse_smf(data)["tracks"]
+    assert manifest["time_signature"] == [6, 8]
+    assert manifest["quarter_note_bpm"] == 48
+    assert next(e[3][:2] for e in conductor if e[2] == 0x58) == bytes((6, 3))
+    us = int.from_bytes(next(e[3] for e in conductor if e[2] == 0x51), "big")
+    marker = next(e[0] for e in conductor if e[2] == 0x06 and e[3] == b"theme")
+    assert marker == 2 * 6 * 480
+    assert marker / manifest["ppq"] * us / 1_000_000 == 12 * 60 / ir["transport"]["bpm"]
+    assert any(e[0] == 4 * 480 and e[2:] == (0xB0, 64, 0) for e in piano)
+
+
+def test_midi_invalid_meter_or_unrepresentable_tempo_fails_instead_of_drifting():
+    import pytest
+    from code_composer.core.ir import IRValidationError
+    from code_composer.export.midi import MidiExportError
+
+    ir = _load("skills/code-composer/kit/fixtures/synthetic-minimal-ir.json")
+    ir["transport"]["beat_unit"] = 3
+    with pytest.raises(IRValidationError, match="beat_unit"):
+        midi_bytes(ir)
+    ir["transport"].update(bpm=20, beat_unit=32)
+    with pytest.raises(MidiExportError, match="24-bit"):
+        midi_bytes(ir)
+
+
+def test_simple_and_compound_bar_markers_follow_denominator_beats():
+    from code_composer.core.song import song_fingerprint
+    from code_composer.execution import compile_performance_score_to_render_ir, lower_song_to_execution_plan
+
+    for beats, unit in ((3, 4), (6, 8), (12, 8)):
+        song = _load("examples/cr03/quiet_thread/song.json")
+        score = _load("examples/cr03/quiet_thread/performance_score.json")
+        song["transport"] = {"bpm": 120, "meter": {"beats_per_bar": beats, "beat_unit": unit}}
+        song["locks"]["bpm"] = 120
+        # Keep the same form with only its first attack in this timing probe.
+        song["materials"] = [dict(id="unit", kind="motif", intervals=[0], rhythm=[1])]
+        for part in song["parts"]:
+            part.update(material="unit", repeats=1, start_beat=0)
+        for track in score["tracks"]:
+            track["events"] = [next(e for e in track["events"] if e["type"] == "note")]
+        score["source_song"]["fingerprint"] = song_fingerprint(song)
+        ir = compile_performance_score_to_render_ir(lower_song_to_execution_plan(song), score)
+        data, manifest, _ = midi_bytes(ir)
+        conductor = _parse_smf(data)["tracks"][0]
+        assert manifest["time_signature"] == [beats, unit]
+        tempo = next(int.from_bytes(e[3], "big") for e in conductor if e[2] == 0x51)
+        ticks = [e[0] for e in conductor if e[2] == 0x06]
+        assert ticks[1] == 2 * beats * manifest["ppq"] * 4 // unit
+        seconds = [tick * tempo / (manifest["ppq"] * 1_000_000) for tick in ticks]
+        assert seconds == [s["start_bar"] * beats * .5 for s in ir["form"]]
+
+
+def test_final_held_cc64_resets_at_end_of_piece_without_changing_original_curve():
+    from code_composer.presets import materialize_preset
+
+    ir = _load("skills/code-composer/kit/fixtures/synthetic-minimal-ir.json")
+    ir["instruments"]["probe"] = materialize_preset("piano.concert_grand_natural")
+    events = ir["tracks"][0]["events"]
+    events.append({"event_type": "piano_control", "control": "sustain_pedal", "start_beat": 0,
+                   "duration_beats": 1, "points": [{"offset_beats": 0, "position": .5},
+                                                    {"offset_beats": 1, "position": 1}]})
+    data, report, _ = midi_bytes(ir)
+    rows = _parse_smf(data)["tracks"][1]
+    values = [e for e in rows if e[1:4] == ("midi", 0xB0, 64)]
+    assert values[-2][4] == 127
+    assert values[-1][4] == 0 and values[-1][0] >= rows[-1][0]
+    assert report["tracks"][0]["cc64_release_at_end"]
+    assert events[-1]["points"][-1]["position"] == 1

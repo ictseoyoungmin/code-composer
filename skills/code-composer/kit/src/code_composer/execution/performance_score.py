@@ -236,6 +236,28 @@ def _validate_event(event: dict, path: str) -> None:
     _fail(f"{path}.type", "must be note, drum, instrument_action, or sustain_pedal")
 
 
+def _validate_automation(lanes: dict, path: str) -> None:
+    bounds = {"gain": (0, 2), "pan": (-1, 1), "reverb_send": (0, 1)}
+    _strict(_object(lanes, path), path, optional=bounds)
+    if not lanes:
+        _fail(path, "expected at least one lane")
+    for name, points in lanes.items():
+        previous = -1.0
+        for i, point in enumerate(_array(points, f"{path}.{name}", nonempty=True)):
+            key = f"{path}.{name}[{i}]"
+            _strict(_object(point, key), key, required={"beat", "value"}, optional={"curve"})
+            for field in ("beat", "value"):
+                if not isinstance(point[field], (int, float)):
+                    _fail(f"{key}.{field}", "expected a number")
+            beat = _number(point["beat"], f"{key}.beat", 0)
+            if beat <= previous:
+                _fail(key, "automation beats must be strictly increasing")
+            previous = beat
+            _number(point["value"], f"{key}.value", *bounds[name])
+            if point.get("curve", "linear") not in ("linear", "smooth"):
+                _fail(key, "curve must be linear or smooth")
+
+
 def validate_performance_score(score: dict[str, Any]) -> None:
     score = _object(score, "score")
     _strict(
@@ -284,7 +306,10 @@ def validate_performance_score(score: dict[str, Any]) -> None:
             previous_start = start
 
     render = _object(score["render"], "render")
-    _strict(render, "render", required={"sample_rate", "tail_seconds", "mix"})
+    _strict(render, "render", required={"sample_rate", "tail_seconds", "mix"},
+            optional={"piano_headroom_db"})
+    if "piano_headroom_db" in render:
+        _number(render["piano_headroom_db"], "render.piano_headroom_db", 0, 36)
     _integer(render["sample_rate"], "render.sample_rate", 8000, 192000)
     _number(render["tail_seconds"], "render.tail_seconds", 0, 20)
 
@@ -299,7 +324,7 @@ def validate_performance_score(score: dict[str, Any]) -> None:
     for i, item in enumerate(mix_tracks):
         path = f"render.mix.tracks[{i}]"
         item = _object(item, path)
-        _strict(item, path, required={"track", "gain", "pan", "reverb_send"})
+        _strict(item, path, required={"track", "gain", "pan", "reverb_send"}, optional={"automation"})
         tid = _identifier(item["track"], f"{path}.track")
         if tid in seen:
             _fail("render.mix.tracks", f"duplicate track: {tid}")
@@ -307,6 +332,8 @@ def validate_performance_score(score: dict[str, Any]) -> None:
         _number(item["gain"], f"{path}.gain", 0, 2)
         _number(item["pan"], f"{path}.pan", -1, 1)
         _number(item["reverb_send"], f"{path}.reverb_send", 0, 1)
+        if "automation" in item:
+            _validate_automation(item["automation"], f"{path}.automation")
     if seen != track_ids:
         _fail("render.mix.tracks", "must cover exactly the authored score tracks")
     _number(mix["music_bus_gain"], "render.mix.music_bus_gain", 0, 2)

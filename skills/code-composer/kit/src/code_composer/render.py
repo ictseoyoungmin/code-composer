@@ -1,3 +1,4 @@
+import hashlib
 import wave
 import numpy as np
 
@@ -123,9 +124,8 @@ def _timeline_size(ir, sr, beat_s):
             last_beat = max(last_beat, ev["start_beat"] + ev["duration_beats"])
     return max(1, int((last_beat * beat_s + tail_s) * sr))
 
-def _render_dry_track(ir, track, n, sr, beat_s, graph_mode=False):
+def _render_dry_track(ir, track, n, sr, beat_s, graph_mode=False, *, diagnostics=None):
     patch = ir["instruments"][track["instrument"]]
-    buf = np.zeros((n, 2), dtype=np.float64)
 
     # S18: track gain is a fader, not a performance control. Instrument
     # velocity/excitation must therefore be rendered independently from the
@@ -161,9 +161,23 @@ def _render_dry_track(ir, track, n, sr, beat_s, graph_mode=False):
     stateful = engine.render_track(
         render_events, n, sr, patch, beat_s, gain=render_gain, pan=0.0
     )
+    if diagnostics is not None:
+        diagnostics.update(engine=engine.name, renderer="whole_track" if stateful is not None else "per_event")
+    if engine.name == "acoustic_guitar" and stateful is None:
+        from .audio.acoustic_guitar.stateful import stateful_enabled, coupling_is_zero
+        graph = patch.get("acoustic_guitar_graph", {})
+        if stateful_enabled(graph) and not coupling_is_zero(graph):
+            # Keep the compatibility bypass for older raw IR inputs but fail
+            # closed for an authored project requesting a continuous S3+ model.
+            cfg = graph.get("stateful_coupling", {})
+            if ir.get("meta", {}).get("composer_provenance") and cfg.get("bridge_memory", 0) > 0:
+                raise ValueError(f"track {track['id']}: continuous guitar could not render its contacts")
+            if diagnostics is not None:
+                diagnostics["fallback_reason"] = "unsupported continuous guitar events"
     if stateful is not None:
         buf = stateful
     else:
+        buf = np.zeros((n, 2), dtype=np.float64)
         for event_index, ev in enumerate(render_events):
             start = int(ev["start_beat"] * beat_s * sr)
             duration_s = ev["duration_beats"] * beat_s
@@ -247,7 +261,10 @@ def _render_dry_track(ir, track, n, sr, beat_s, graph_mode=False):
             if end > start:
                 buf[start:end] += stereo[:end-start]
 
-    buf = engine.post_process_track(buf, sr, patch, render_events, beat_s)
+    kwargs = {}
+    if engine.name == "piano":
+        kwargs = {"headroom_db": track.get("piano_headroom_db"), "diagnostics": diagnostics}
+    buf = engine.post_process_track(buf, sr, patch, render_events, beat_s, **kwargs)
 
     # Legacy-only track insert FX.
     if not graph_mode:
@@ -291,10 +308,18 @@ def render(ir: dict, out_path: str):
     graph_mode = bool(graph)
 
     dry_tracks = {}
+    diagnostics = {} if ir.get("meta", {}).get("composer_provenance") else None
     for track in ir["tracks"]:
+        info = {} if diagnostics is not None else None
         dry_tracks[track["id"]] = _render_dry_track(
-            ir, track, n, sr, beat_s, graph_mode=graph_mode
+            ir, track, n, sr, beat_s, graph_mode=graph_mode, diagnostics=info
         )
+        if info is not None:
+            samples = dry_tracks[track["id"]]
+            info["dry_sha256"] = hashlib.sha256(np.ascontiguousarray(samples, dtype="<f8")).hexdigest()
+            diagnostics[track["id"]] = info
+    if diagnostics is not None:
+        ir["render_diagnostics"] = diagnostics
 
     if graph_mode:
         master, mix_report = mix_graph(dry_tracks, sr, graph, ir=ir)

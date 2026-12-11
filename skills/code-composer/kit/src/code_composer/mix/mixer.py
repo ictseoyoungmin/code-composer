@@ -153,7 +153,8 @@ def mix_graph(track_buffers, sr, graph, ir=None):
         sig = dry * float(route.get("gain", 1.0))
         auto=_auto(f"track.{tid}.gain")
         if auto is not None: sig=sig*auto[:,None]
-        sig = apply_pan(sig, route.get("pan", 0.0))
+        pan_lane = _auto(f"track.{tid}.pan")
+        sig = apply_pan(sig, route.get("pan", 0.0) if pan_lane is None else pan_lane)
 
         output = route.get("output", "master")
         if output == "master":
@@ -163,7 +164,8 @@ def mix_graph(track_buffers, sr, graph, ir=None):
 
         sends = route.get("sends", {})
         for send_bus, send_gain in sends.items():
-            bus_inputs[send_bus] += sig * float(send_gain)
+            lane = _auto(f"track.{tid}.reverb_send") if send_bus == "room" else None
+            bus_inputs[send_bus] += sig * (float(send_gain) if lane is None else lane[:, None])
 
         track_report[tid] = {
             "dry_peak": _peak(dry),
@@ -175,7 +177,7 @@ def mix_graph(track_buffers, sr, graph, ir=None):
 
     # Sidechain source is intentionally the pre-FX bus signal so bus order
     # cannot change the result.
-    sidechain_sources = {bid: buf.copy() for bid, buf in bus_inputs.items()}
+    sidechain_sources = {sc["source"]: bus_inputs[sc["source"]] for sc in graph.get("sidechains", [])}
 
     processed_buses = {}
     bus_report = {}

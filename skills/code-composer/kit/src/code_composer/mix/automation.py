@@ -17,7 +17,7 @@ def evaluate_lane(lane,beats):
     x0=xs[idx]; x1=xs[idx+1]
     y0=ys[idx]; y1=ys[idx+1]
     u=np.clip((beats-x0)/np.maximum(x1-x0,1e-12),0.0,1.0)
-    smooth=np.fromiter((curves[i+1]=="smooth" for i in idx),dtype=bool,count=len(idx))
+    smooth=np.asarray([curve == "smooth" for curve in curves])[idx + 1]
     us=u.copy()
     v=u[smooth]
     us[smooth]=v*v*(3.0-2.0*v)
@@ -27,6 +27,8 @@ def evaluate_lane(lane,beats):
     return out
 
 def compile_automation(ir,n_samples,sr):
+    if not ir.get("automation"):
+        return {}
     bpm=float(ir["transport"]["bpm"])
     beat_s=60.0/bpm
     beats=np.arange(n_samples,dtype=np.float64)/(sr*beat_s)

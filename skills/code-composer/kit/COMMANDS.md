@@ -14,15 +14,21 @@ Validates canonical Music IR, resolves it deterministically, renders WAV, and ca
 
 ```bash
 code-composer-song validate SONG.json
+code-composer-song prepare SONG.json NEW_DIR
+code-composer-song check SONG.json PERFORMANCE_SCORE.json
 code-composer-song lower SONG.json EXECUTION_PLAN.json
 code-composer-song render SONG.json PERFORMANCE_SCORE.json OUTPUT.wav [RESOLVED.json] [ANALYSIS.json]
-code-composer-song revise PERFORMANCE_SCORE.json REVISION_PLAN.json REVISED_SCORE.json REVISION_RECORD.json
+code-composer-song revise PERFORMANCE_SCORE.json REVISION_PLAN.json REVISED_SCORE.json REVISION_RECORD.json [--song SONG.json]
 code-composer-song compare-revision SONG.json PERFORMANCE_SCORE.json REVISION_PLAN.json OUTPUT_DIR/
 code-composer-song preview SONG.json PERFORMANCE_SCORE.json PREVIEW_REQUEST.json OUTPUT.wav CACHE_DIR [REPORT.json]
 code-composer-song qa SONG.json PERFORMANCE_SCORE.json QA_REQUEST.json OUTPUT_DIR/
 ```
 
 `validate` checks the seedless Composer-first Song contract, cross-references, user locks, and explicitly locked runtime resources.
+
+`prepare` writes a pinned Song and an empty score in a new directory. Keep them together. `check` validates the score against the Song timeline, presets and playing mechanics without rendering. Pass `--song` to run that check before saving a revision.
+
+`qa` writes a report and returns status 1 on a failed integrity gate. Listening and expressive decisions remain with the user.
 
 `lower` deterministically resolves the section timeline, material durations, repeated part instances, current-runtime scale compatibility, and instrument engine/preset patches into `code-composer-execution-plan/v1`. It does **not** invent notes, voicings, register shifts, dynamics, or fixed arrangement roles.
 
@@ -40,7 +46,7 @@ code-composer-song qa SONG.json PERFORMANCE_SCORE.json QA_REQUEST.json OUTPUT_DI
 code-composer-compose SEED_IR.json COMPOSITION_BRIEF.json OUTPUT_IR.json [PLAN.json]
 ```
 
-This command remains the historical Music IR composition path until Song lowering replaces it. New CR01 authoring design must not depend on its seed/fixed-role contract.
+This command supports existing Composition Brief projects. Start new compositions with the Song and Performance Score workflow.
 
 ## MIDI
 
@@ -61,6 +67,8 @@ Produces MIDI, reference mix, resolved IR and manifest.
 ## Internal Code Composer exchange
 
 ```bash
+code-composer-exchange export SONG.json OUTPUT.ccx --score PERFORMANCE_SCORE.json --author "NAME" [--qa]
+code-composer-exchange export WORKSPACE NEXT.ccx --author "NAME" [--score REVISED_SCORE.json --revision-record RECORD.json]
 code-composer-exchange export INPUT_OR_WORKSPACE OUTPUT.ccx --author "NAME"
 code-composer-exchange import INPUT.ccx WORKSPACE/
 code-composer-exchange inspect INPUT.ccx

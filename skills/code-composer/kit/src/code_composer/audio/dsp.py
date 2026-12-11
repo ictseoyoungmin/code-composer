@@ -51,6 +51,14 @@ def one_pole_highpass(sig, sr, cutoff):
 
 def apply_pan(sig, pan):
     """Stereo balance pan. Center preserves the original stereo image."""
+    if np.ndim(pan):
+        values = np.clip(np.asarray(pan, dtype=np.float64), -1, 1)
+        if values.shape != (len(sig),):
+            raise ValueError("pan automation length must match audio")
+        out = sig.copy()
+        out[:, 0] *= np.cos(np.maximum(values, 0) * (math.pi / 2))
+        out[:, 1] *= np.cos(np.minimum(values, 0) * (math.pi / 2))
+        return out
     pan = max(-1.0, min(1.0, float(pan)))
     out = sig.copy()
     if pan > 0:

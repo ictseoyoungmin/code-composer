@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
 from hashlib import sha256
 import json
@@ -16,7 +17,7 @@ from ..composition.resolve import resolve_ir
 from ..core.constraints import enforce_forbidden_track_events
 from ..core.ir import validate_ir
 from ..mix.mixer import validate_mix_graph
-from ..validation_contracts import validate_runtime_extensions
+from ..validation_contracts import validate_piano_control_events, validate_runtime_extensions
 
 DEFAULT_PPQ = 960
 DRUM_NOTES = {
@@ -73,9 +74,9 @@ def _text_meta(meta_type: int, text: str) -> bytes:
     return _meta(meta_type, _midi_text(text))
 
 
-def _tick(beat: float, ppq: int) -> int:
+def _tick(beat: float, ticks_per_beat: float) -> int:
     # Round-half-up, independent of Python's banker rounding.
-    return max(0, int(math.floor(float(beat) * ppq + 0.5)))
+    return max(0, int(math.floor(float(beat) * ticks_per_beat + 0.5)))
 
 
 def _velocity(value: Any) -> int:
@@ -91,8 +92,11 @@ def _chunk(kind: bytes, payload: bytes) -> bytes:
 
 
 def _track_bytes(events: list[tuple[int, int, bytes]]) -> bytes:
-    # priority: note-off (0) before meta/control (1) before note-on (2)
-    events = sorted(events, key=lambda item: (item[0], item[1], item[2]))
+    # Keep the chronological order of pedal changes that quantize to the
+    # same tick. Sorting them by value would silently reverse a pedal lift.
+    events = sorted(events, key=lambda item: (
+        item[0], item[1], item[2][:2] if item[2][0] & 0xF0 == 0xB0 else item[2],
+    ))
     body = bytearray()
     previous = 0
     for tick, _priority, payload in events:
@@ -129,33 +133,34 @@ def resolve_for_midi(ir: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _conductor_events(ir: dict[str, Any], ppq: int) -> list[tuple[int, int, bytes]]:
+def _conductor_events(
+    ir: dict[str, Any], ppq: int, ticks_per_beat: float, quarter_bpm: float,
+) -> list[tuple[int, int, bytes]]:
     transport = ir["transport"]
-    bpm = float(transport["bpm"])
-    if bpm <= 0:
-        raise MidiExportError("transport.bpm must be > 0")
-    micros = max(1, min(0xFFFFFF, int(math.floor(60_000_000.0 / bpm + 0.5))))
+    unit = transport.get("beat_unit", 4)
+    micros = int(math.floor(60_000_000.0 / quarter_bpm + 0.5))
+    if not 1 <= micros <= 0xFFFFFF:
+        raise MidiExportError("tempo cannot be represented by the 24-bit MIDI quarter-note duration")
     beats_per_bar = int(transport["beats_per_bar"])
     if beats_per_bar <= 0 or beats_per_bar > 255:
         raise MidiExportError("transport.beats_per_bar must fit MIDI time-signature numerator")
 
     title = str(ir.get("meta", {}).get("title", "Code Composer Export"))
     tonal = ir.get("tonal", {})
+    source = "specified" if "beat_unit" in transport else "inferred"
     events = [
         (0, 1, _text_meta(0x03, "Code Composer Conductor")),
         (0, 1, _text_meta(0x01, f"Title: {title}")),
         (0, 1, _meta(0x51, micros.to_bytes(3, "big"))),
-        # Current IR defines beats-per-bar but no denominator. The engine beat is
-        # a quarter note, so MIDI export states n/4 explicitly.
-        (0, 1, _meta(0x58, bytes((beats_per_bar, 2, 24, 8)))),
+        (0, 1, _meta(0x58, bytes((beats_per_bar, unit.bit_length() - 1, 24, 8)))),
         (0, 1, _text_meta(0x01, f"Key: {tonal.get('root', '?')} {tonal.get('scale', '?')}")),
-        (0, 1, _text_meta(0x01, f"Code Composer PPQ={ppq}; time signature inferred as {beats_per_bar}/4")),
+        (0, 1, _text_meta(0x01, f"Code Composer PPQ={ppq}; time signature {source} as {beats_per_bar}/{unit}")),
     ]
     for section in ir.get("form", []):
         if not isinstance(section, dict) or "start_bar" not in section:
             continue
         sid = str(section.get("id", "section"))
-        tick = _tick(float(section["start_bar"]) * beats_per_bar, ppq)
+        tick = _tick(float(section["start_bar"]) * beats_per_bar, ticks_per_beat)
         events.append((tick, 1, _text_meta(0x06, sid)))
     return events
 
@@ -192,7 +197,32 @@ def _instrument_summary(instrument_id: str, patch: dict[str, Any], role: str) ->
     return "; ".join(parts)
 
 
-def _build_track(ir: dict[str, Any], track: dict[str, Any], channel: int, ppq: int) -> tuple[bytes, dict[str, Any]]:
+def _pedal_events(controls, ticks_per_beat: float, channel: int):
+    """Quantize explicit linear sustain curves to 7-bit CC64, including half-pedal.
+
+    Sample at most once per tick and at most 127 steps per segment, even
+    for very long holds. The last position persists between authored curves.
+    """
+    previous = None
+    for control in sorted(controls, key=lambda c: c.get("start_beat", 0.0)):
+        start = float(control.get("start_beat", 0.0))
+        points = [
+            (_tick(start + float(p["offset_beats"]), ticks_per_beat), float(p["position"]))
+            for p in control["points"]
+        ]
+        for (a, left), (b, right) in zip(points, points[1:]):
+            steps = max(1, min(b - a, math.ceil(abs(right - left) * 127)))
+            for i in range(steps + 1):
+                t = i / steps
+                tick = a + math.floor((b - a) * t + 0.5)
+                position = right if i == steps else left + (right - left) * t
+                value = math.floor(position * 127 + 0.5)
+                if value != previous:
+                    yield tick, 1, bytes((0xB0 | channel, 64, value))
+                    previous = value
+
+
+def _build_track(ir: dict[str, Any], track: dict[str, Any], channel: int, ticks_per_beat: float) -> tuple[bytes, dict[str, Any]]:
     tid = str(track.get("id", "track"))
     instrument_id = str(track.get("instrument", "unknown"))
     patch = ir.get("instruments", {}).get(instrument_id, {})
@@ -206,20 +236,39 @@ def _build_track(ir: dict[str, Any], track: dict[str, Any], channel: int, ppq: i
     ]
     section_ids: set[str] = set()
     note_count = 0
+    controls = []
+    omissions = Counter()
     for event in track.get("events", []):
-        if event.get("event_type") == "drum_control":
-            continue
-        start = _tick(float(event.get("start_beat", 0.0)), ppq)
-        duration = max(1, _tick(float(event.get("duration_beats", 0.0)), ppq))
-        end = start + duration
-        note = _midi_note_for_event(event)
-        vel = _velocity(event.get("velocity", 0.8))
         if event.get("section_id") is not None:
             section_ids.add(str(event["section_id"]))
+        kind = event.get("event_type")
+        if kind == "piano_control":
+            controls.append(event)
+            continue
+        if kind in ("instrument_action", "drum_control"):
+            name = event.get("action" if kind == "instrument_action" else "control")
+            omissions[(kind, str(name))] += 1
+            continue
+        beat = float(event.get("start_beat", 0.0))
+        start = _tick(beat, ticks_per_beat)
+        end = max(start + 1, _tick(beat + float(event["duration_beats"]), ticks_per_beat))
+        note = _midi_note_for_event(event)
+        vel = _velocity(event.get("velocity", 0.8))
         events.append((end, 0, bytes((0x80 | channel, note, 0))))
         events.append((start, 2, bytes((0x90 | channel, note, vel))))
         note_count += 1
 
+    # At the same tick, note-off precedes CC64, which precedes note-on.
+    before_controls = len(events)
+    events.extend(_pedal_events(controls, ticks_per_beat, channel))
+    # A final held position persists until the piece ends. Reset it on the
+    # outgoing MIDI channel so a DAW can play the next clip without a stuck pedal.
+    release = len(events) > before_controls and events[-1][2][-1] != 0
+    if release:
+        beats_per_bar = ir["transport"]["beats_per_bar"]
+        form_end = max((s["start_bar"] + s["bars"] for s in ir.get("form", [])), default=0)
+        end = max(_tick(form_end * beats_per_bar, ticks_per_beat), max(e[0] for e in events))
+        events.append((end, 1, bytes((0xB0 | channel, 64, 0))))
     manifest = {
         "track_id": tid,
         "instrument_id": instrument_id,
@@ -227,6 +276,14 @@ def _build_track(ir: dict[str, Any], track: dict[str, Any], channel: int, ppq: i
         "channel": channel + 1,
         "percussion_channel": percussion,
         "note_events": note_count,
+        "sustain_curves": len(controls),
+        "cc64_release_at_end": release,
+        "cc64_events": len(events) - before_controls,
+        "omitted_events": sum(omissions.values()),
+        "omissions": [
+            {"event_type": kind, "name": name, "count": count, "reason": "no_faithful_midi_mapping"}
+            for (kind, name), count in sorted(omissions.items())
+        ],
         "section_ids": sorted(section_ids),
         "program_change": None,
         "program_change_policy": "omitted_to_avoid_misrepresenting_code_composer_timbre",
@@ -242,8 +299,16 @@ def midi_bytes(ir: dict[str, Any], *, ppq: int = DEFAULT_PPQ, resolve: bool = Tr
     resolved = resolve_for_midi(ir) if resolve else deepcopy(ir)
     # Even pre-resolved input must satisfy the core contract.
     validate_ir(resolved)
+    if not resolve:
+        validate_piano_control_events(resolved)
 
-    conductor = _track_bytes(_conductor_events(resolved, ppq))
+    # Engine BPM counts denominator beats. MIDI tempo and PPQ always count
+    # quarter notes. Scale both so a beat still lasts 60 / bpm seconds.
+    transport = resolved["transport"]
+    unit = transport.get("beat_unit", 4)
+    ticks_per_beat = ppq * 4 / unit
+    quarter_bpm = float(transport["bpm"]) * 4 / unit
+    conductor = _track_bytes(_conductor_events(resolved, ppq, ticks_per_beat, quarter_bpm))
     track_chunks: list[bytes] = []
     track_manifest: list[dict[str, Any]] = []
     melodic_index = 0
@@ -255,7 +320,7 @@ def midi_bytes(ir: dict[str, Any], *, ppq: int = DEFAULT_PPQ, resolve: bool = Tr
         channel = _track_channel(melodic_index, percussion)
         if not percussion:
             melodic_index += 1
-        chunk, info = _build_track(resolved, track, channel, ppq)
+        chunk, info = _build_track(resolved, track, channel, ticks_per_beat)
         track_chunks.append(chunk)
         track_manifest.append(info)
 
@@ -267,9 +332,12 @@ def midi_bytes(ir: dict[str, Any], *, ppq: int = DEFAULT_PPQ, resolve: bool = Tr
         "ppq": ppq,
         "track_count": ntrks,
         "musical_track_count": len(track_chunks),
-        "tempo_bpm": float(resolved["transport"]["bpm"]),
-        "time_signature": [int(resolved["transport"]["beats_per_bar"]), 4],
-        "time_signature_source": "beats_per_bar_plus_quarter_note_engine_beat",
+        "tempo_bpm": float(transport["bpm"]),
+        "quarter_note_bpm": quarter_bpm,
+        "time_signature": [int(transport["beats_per_bar"]), unit],
+        "time_signature_source": "transport.beat_unit" if "beat_unit" in transport else "beats_per_bar_plus_quarter_note_engine_beat",
+        "cc64_events": sum(track["cc64_events"] for track in track_manifest),
+        "omitted_events": sum(track["omitted_events"] for track in track_manifest),
         "tonal": deepcopy(resolved.get("tonal", {})),
         "tracks": track_manifest,
         "drum_map": deepcopy(DRUM_NOTES),
@@ -357,6 +425,7 @@ def export_collaboration_bundle(
         "collaboration_notes": [
             "Import the Type 1 MIDI into a DAW to preserve track separation, note timing, duration, and velocity.",
             "Section IDs are exported as MIDI marker meta-events on the conductor track.",
+            "CC64 encodes explicit sustain curves. See midi.tracks[].omissions for unmapped actions and controls retained in IR.",
             "Code Composer synth/piano/percussion DSP and mix processing are not encoded as MIDI program changes.",
             "Use reference_mix.wav as the authoritative timbre/mix reference when present.",
         ],

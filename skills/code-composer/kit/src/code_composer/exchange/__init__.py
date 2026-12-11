@@ -1,5 +1,7 @@
 from .package import (
     EXCHANGE_FORMAT,
+    PROJECT_FORMAT,
+    ExchangePackageError,
     HANDOFF_FORMAT,
     ExchangeError,
     DivergedExchangeError,
@@ -12,6 +14,8 @@ from .package import (
 
 __all__ = [
     "EXCHANGE_FORMAT",
+    "PROJECT_FORMAT",
+    "ExchangePackageError",
     "HANDOFF_FORMAT",
     "ExchangeError",
     "DivergedExchangeError",

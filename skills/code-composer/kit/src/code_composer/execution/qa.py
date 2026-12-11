@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 
 from ..analysis.analysis import analyze_audio
+from ..performance.guitar.fingering import STANDARD_TUNING, MAX_FRET
 from .artistic_render import render_song_score_to_files
 from .performance_score import performance_score_fingerprint, validate_performance_score
 from .plan import execution_plan_fingerprint
@@ -243,6 +244,66 @@ def _check(check_id: str, passed: bool, *, observed=None, expected=None, message
     }
 
 
+def _mechanical_coverage(score: dict, result: dict) -> tuple[bool, dict]:
+    """Verify the per-track report against both the score and realized notes."""
+    plan = result["plan"]
+    instruments = {item["id"]: item for item in plan["instruments"]}
+    assignments = {item["id"]: instruments[item["instrument"]] for item in plan["tracks"]}
+    realized = {t["id"]: t for t in result["render_ir"]["tracks"]}
+    violins = result.get("violin_performance_reports")
+    if violins is None:
+        one = result.get("violin_performance_report") or {}
+        violins = {one.get("track_id"): one} if one else {}
+    guitars = (result.get("guitar_performance_report") or {}).get("tracks", {})
+    observed = {"violin_tracks": 0, "guitar_tracks": 0, "reports": []}
+    valid = True
+    for tid, expected in _score_note_signature(score).items():
+        inst = assignments[tid]
+        family = inst["family"]
+        if family == "violin":
+            observed["violin_tracks"] += 1
+            report = violins.get(tid, {})
+        elif family == "acoustic_guitar":
+            graph = inst["patch"].get("acoustic_guitar_graph", {})
+            if graph.get("physical_model") != "ag01_modal_bridge_body_v2":
+                continue
+            observed["guitar_tracks"] += 1
+            report = guitars.get(tid, {})
+        else:
+            continue
+        row = {"track_id": tid, "family": family, "event_count": report.get("event_count"),
+               "expected_note_count": len(expected)}
+        notes = [e for e in realized.get(tid, {}).get("events", []) if "midi" in e]
+        evidence = report.get("events", [])
+        sig = [(e.get("start_beat"), e.get("duration_beats"), e.get("midi")) for e in evidence]
+        ok = (sig == expected and len(notes) == len(expected) == report.get("event_count")
+              and report.get("instrument_id") == inst["id"])
+        if family == "violin":
+            playability = report.get("playability", {})
+            row.update(classification=playability.get("classification"),
+                       warning_count=playability.get("warning_count", 0))
+            ok = ok and report.get("track_id") == tid and row["classification"] not in (None, "impractical")
+            for note, item in zip(notes, evidence):
+                data = note.get("performance", {}).get("violin_realization", {})
+                ok = ok and all(k in data and data[k] == item.get(k) for k in ("left_hand", "bow"))
+        else:
+            used = set()
+            opens = {k: v["open_midi"] for k, v in STANDARD_TUNING.items()}
+            for note, item in zip(notes, evidence):
+                data = note.get("performance", {}).get("guitar_realization", {})
+                string, fret = data.get("string"), data.get("fret")
+                key = (round(float(note["start_beat"]), 9), string)
+                pos = item.get("resolved", {})
+                ok = (ok and string in opens and type(fret) is int and 0 <= fret <= MAX_FRET
+                      and opens[string] + fret == note["midi"] and key not in used
+                      and string == pos.get("string") and fret == pos.get("fret"))
+                used.add(key)
+        row["passed"] = bool(ok)
+        observed["reports"].append(row)
+        valid = valid and ok
+    return bool(valid), observed
+
+
 def _integrity(score: dict, request: dict, render_result: dict) -> dict:
     audio = np.asarray(render_result["audio"], dtype=np.float64)
     policy = request["hard_policy"]
@@ -311,39 +372,7 @@ def _integrity(score: dict, request: dict, render_result: dict) -> dict:
         message="Physical realization must not change authored pitch/timing/duration.",
     ))
 
-    violin_tracks = []
-    plan_instruments = {x["id"]: x for x in plan["instruments"]}
-    plan_tracks = {x["id"]: x for x in plan["tracks"]}
-    for track in score["tracks"]:
-        pt = plan_tracks[track["id"]]
-        family = plan_instruments[pt["instrument"]]["family"]
-        if family == "violin":
-            violin_tracks.append(track)
-    mech_ok = True
-    mech_observed = {"violin_tracks": len(violin_tracks), "reports": []}
-    if violin_tracks:
-        report = render_result.get("violin_performance_report")
-        if not isinstance(report, dict):
-            mech_ok = False
-            mech_observed["reports"].append({"missing": True})
-        else:
-            expected_notes = sum(
-                1 for t in violin_tracks for e in t["events"] if e["type"] == "note"
-            )
-            classification = (report.get("playability") or {}).get("classification")
-            event_count = int(report.get("event_count", -1))
-            row = {
-                "track_id": report.get("track_id"),
-                "event_count": event_count,
-                "expected_note_count": expected_notes,
-                "classification": classification,
-                "warning_count": int((report.get("playability") or {}).get("warning_count", 0)),
-            }
-            mech_observed["reports"].append(row)
-            mech_ok = (
-                event_count == expected_notes
-                and classification not in {None, "impractical"}
-            )
+    mech_ok, mech_observed = _mechanical_coverage(score, render_result)
     checks.append(_check(
         "mechanical_realization",
         mech_ok if policy["require_mechanical_realization"] else True,

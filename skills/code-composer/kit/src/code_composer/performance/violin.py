@@ -409,7 +409,7 @@ def realize_violin_performance(
         realized_count += 1
 
     out["violin_performance_resolved"] = True
-    out["violin_performance_report"] = {
+    report = {
         "version": "1.0",
         "track_id": track_id,
         "instrument_id": instrument_id,
@@ -428,6 +428,9 @@ def realize_violin_performance(
             "musicxml": False,
         },
     }
+    # Keep the original one-track access path for existing callers.
+    out["violin_performance_report"] = report
+    out.setdefault("violin_performance_reports", {})[track_id] = report
     return out
 
 

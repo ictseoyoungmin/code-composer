@@ -12,7 +12,8 @@ This is the progressive-disclosure entrypoint. Read only what the task requires.
 
 ## Workflows
 
-- `workflows/compose.md`
+- `workflows/song-contract.md` — create or check a Song and Performance Score
+- `workflows/compose.md` — compose and render
 - `workflows/select-preset.md`
 - `workflows/violin-performance.md`
 - `workflows/ensemble-interaction.md`

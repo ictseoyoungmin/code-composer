@@ -20,6 +20,7 @@ from .render_bridge import (
     compile_performance_score_to_render_ir,
     realize_instrument_mechanics,
 )
+from .authoring import prepare_project, check_score
 from .artistic_render import render_song_score_to_files
 from .performance_revision import (
     REVISION_PLAN_FORMAT,
@@ -60,6 +61,8 @@ from .preview import (
 )
 
 __all__ = [
+    "prepare_project",
+    "check_score",
     "EXECUTION_PLAN_FORMAT",
     "ExecutionPlanValidationError",
     "SongLoweringError",

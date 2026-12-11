@@ -1,6 +1,8 @@
 # Render and QA Workflow
 
-Use `code-composer` to validate, resolve and render. Treat resolved IR and analysis as evidence for the agent, not as automatic creative mutation instructions.
+Run `code-composer-song check SONG.json SCORE.json` before synthesis. Run `code-composer-song qa SONG.json SCORE.json QA_REQUEST.json OUTPUT_DIR` with a request bound to the current score. Read `qa_report.json` even when the command returns 1. Check each violin and physical guitar under `integrity.checks`.
+
+Use `compare-revision` to inspect `revision_comparison.json`. Its `impact` field gives the first and last changed stereo frame, the error before the first edit, dry audio hashes, renderer choices and piano soundboard gains. A missing prefix verdict means there was no isolated lead-in to compare. Check reverberation and sustained tails after the edit by ear. Existing Music IR projects use `code-composer`.
 
 Minimum closure checks:
 - validation succeeds;

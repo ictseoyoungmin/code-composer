@@ -1,7 +1,7 @@
 {
   "status": "ACTIVE_ALLOWLIST_FOR_POST_V116_FEATURE_WORK",
   "purpose": "Preserve the historical v1.16 runtime baseline while requiring every intentional modification of a baseline file in later feature slices to be explicit and hash-pinned.",
-  "slice": "Post-v1.16 through AG08-S3 Shared Bridge/Body Memory",
+  "slice": "Post-v1.16 through v1.20.0 editable projects",
   "files": {
     "src/code_composer/agent/composition_brief.py": {
       "sha256": "0b27f685ff9d1bde4c7dcfbc8ce2ba292a657b50af6cfefbe27d2767923011d6",
@@ -12,12 +12,12 @@
       "reason": "Convert the historical instrument entry point into a compatibility facade over registered engines."
     },
     "src/code_composer/core/ir.py": {
-      "sha256": "301ba2a00f2b48121d94da1d0a000e8ee5884015e5c604531a72cdde19b7a652",
-      "reason": "Delegate pitched-instrument IR validation to engine-owned validators."
+      "sha256": "9a7f8d02df38f3b611d6e66586e4acd2b2a0592421f83637f236c5f461f2a327",
+      "reason": "Delegate pitched-instrument IR validation to engine-owned validators. v1.20.0: Validate explicit meter beat units used for MIDI conversion, with the quarter-note default preserved."
     },
     "src/code_composer/render.py": {
-      "sha256": "a93e3c5d4088a837a0e2b190f1b7527a92b31e14e00c5829454ce4ce5bb23dfd",
-      "reason": "S18/S19 mixer semantics and S27 stateful drum behavior retained. S28-B/S28-C piano render-local strike identity/timing retained. AG06 acoustic-guitar strum render-local micro-onset/excitation retained. AG07 engine-owned instrument_action rendering retained. AG08-S3 now attaches the existing AG07 deterministic action seed only to render-local guitar event copies so the whole-track shared-body renderer can preserve action identity exactly; canonical IR and non-guitar paths are unchanged."
+      "sha256": "ad76dff82e552f04ef6be13f7f2927511a9cf6fb99074eb12f6d15afbd7b15f0",
+      "reason": "S18/S19 mixer semantics and S27 stateful drum behavior retained. S28-B/S28-C piano render-local strike identity/timing retained. AG06 acoustic-guitar strum render-local micro-onset/excitation retained. AG07 engine-owned instrument_action rendering retained. AG08-S3 now attaches the existing AG07 deterministic action seed only to render-local guitar event copies so the whole-track shared-body renderer can preserve action identity exactly; canonical IR and non-guitar paths are unchanged. v1.20.0: Record per-track dry hashes, renderer and gain decisions, and prevent unnoticed stateful guitar fallback in authored projects."
     },
     "src/code_composer/validation_contracts.py": {
       "sha256": "2d4e0ba3df94eb5cdaa5b84dad22c5f78a8d1d277beb202cd097380f6ca16c46",
@@ -68,8 +68,8 @@
       "reason": "Mirror the portable bounded treble radiation control for the opt-in Balanced piano."
     },
     "src/code_composer/audio/piano.py": {
-      "sha256": "72915e38e47f4e4877c0970e564a63b8e06075286d1c9fa3c34d46bb28ad6849",
-      "reason": "S14/S28 piano realism work retained. CR03 reopens only the canonical explicit sustain-pedal release path after perceptual listening found note endings audibly hard-cut: release_s is treated as an exponential time constant and rendered to an authored quiet floor; the old second ~105 ms unison damping envelope is removed from explicit pedal-up; the special 0.035x explicit-pedal soundboard modal shrink is removed; final declick is permitted only after the release has already settled below the configured floor. Legacy note-local pedal projects keep their historical buffer-length path in this slice. Restore per-string decay in the legacy damper branch; add optional register- and partial-dependent radiation loss and source-bounded upper reinforcement."
+      "sha256": "7091d4b8ff8bb44af59c3c84e3d05184df6aa68882b14ecfbc15559dd69ce68e",
+      "reason": "S14/S28 piano realism work retained. CR03 reopens only the canonical explicit sustain-pedal release path after perceptual listening found note endings audibly hard-cut: release_s is treated as an exponential time constant and rendered to an authored quiet floor; the old second ~105 ms unison damping envelope is removed from explicit pedal-up; the special 0.035x explicit-pedal soundboard modal shrink is removed; final declick is permitted only after the release has already settled below the configured floor. Legacy note-local pedal projects keep their historical buffer-length path in this slice. Restore per-string decay in the legacy damper branch; add optional register- and partial-dependent radiation loss and source-bounded upper reinforcement. v1.20.0: Add opt-in fixed soundboard headroom and gain diagnostics while preserving legacy peak handling for existing scores."
     },
     "src/code_composer/audio/piano_design.py": {
       "sha256": "4619f8163744fd0568eca65d89de13a2119db2dd6bf522319b8f65a13a44aeda",
@@ -126,6 +126,18 @@
     "src/code_composer/composition/musical_transitions.py": {
       "sha256": "9cd3a7b2a4eeb5884a4eb4618f59244df40ae8e7ac8f5329c61367c583f06c58",
       "reason": "S31 resolves an explicitly authored destination_progression/index pointer against the destination section S30 progression variant, validates existence/range, and records lineage while preserving legacy target_degree semantics."
+    },
+    "src/code_composer/audio/dsp.py": {
+      "sha256": "c9a32513156bb35f8a5a5f642f52c3e3cf29a14a77673a0a69b209dfa47faf13",
+      "reason": "v1.20.0: Allow sample-varying equal-power pan alongside the existing scalar route."
+    },
+    "src/code_composer/mix/automation.py": {
+      "sha256": "3f2f28c1e0efb2203031cf7a4694e0acf5537bffc06d410a3843d07cb7f7561c",
+      "reason": "v1.20.0: Vectorize the curve lookup for sample-accurate automation."
+    },
+    "src/code_composer/mix/mixer.py": {
+      "sha256": "d78a6838cf191ece56a24a76194e3f55fe80f1910ce8f8ede19f2904355ad765",
+      "reason": "v1.20.0: Route explicit pan and reverb-send lanes and keep the existing static mix when lanes are absent."
     }
   }
 }

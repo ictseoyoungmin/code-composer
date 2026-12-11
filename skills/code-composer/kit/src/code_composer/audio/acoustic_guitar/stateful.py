@@ -700,6 +700,7 @@ def _apply_action_string_state_transition(
     action: str,
     parameters: dict,
     memory: float,
+    active_end=None,
 ):
     """Apply AG07 string-contact actions to already-ringing physical-string state."""
     if float(memory) <= 1e-15:
@@ -724,7 +725,8 @@ def _apply_action_string_state_transition(
         )
         if residual_rms <= 1e-12:
             continue
-        remain = len(buffers[idx]) - contact
+        end = len(buffers[idx]) if active_end is None else max(contact, active_end[idx])
+        remain = end - contact
         loading = _string_contact_loading_curve(
             memory,
             action,
@@ -733,7 +735,7 @@ def _apply_action_string_state_transition(
             int(sr),
             remain,
         )
-        buffers[idx][contact:] *= loading[:, None]
+        buffers[idx][contact:end] *= loading[:, None]
 
         post_probe = buffers[idx][contact:contact + probe_n]
         post_mono = 0.5 * (post_probe[:, 0] + post_probe[:, 1])
@@ -803,6 +805,9 @@ def _render_shared_body_memory(
     prepared.sort(key=lambda item: (item[0], item[1]))
     buffers = [np.zeros((int(n), 2), dtype=np.float64) for _ in range(7)]
     last_start = np.full(6, -1, dtype=np.int64)
+    # Existing excitation is provably zero past these exclusive boundaries.
+    # Keep probes and state calculations unchanged, trim only multiplications.
+    active_end = [0] * 7
     any_prior = False
 
     pos = 0
@@ -839,12 +844,13 @@ def _render_shared_body_memory(
             if len(state.body_state) > 1:
                 state.body_state[1] = residual_first
             if residual_rms > 1e-12:
-                remain = int(n) - start
+                remain = max(0, max(active_end) - start)
                 loading = _shared_body_loading_curve(
                     body_memory, residual_rms, sr, remain
                 )
-                for component in buffers:
-                    component[start:] *= loading[:, None]
+                for component, stop in zip(buffers, active_end):
+                    if stop > start:
+                        component[start:stop] *= loading[:stop-start, None]
 
         for ev in group:
             kind = _event_type(ev)
@@ -876,12 +882,12 @@ def _render_shared_body_memory(
                             tau_s *= _technique_carry_tau_scale(
                                 ev, technique_transition_memory
                             )
-                            remain = int(n) - start
+                            remain = max(0, active_end[idx] - start)
                             t = np.arange(remain, dtype=np.float64) / float(sr)
                             carry = np.exp(
                                 -t / max(1.0 / float(sr), tau_s)
                             )
-                            target[start:] *= carry[:, None]
+                            target[start:start + remain] *= carry[:, None]
 
                 stereo = render_acoustic_guitar_note(
                     int(ev["midi"]),
@@ -919,6 +925,7 @@ def _render_shared_body_memory(
                         target_end = min(int(n), start + len(sympathetic))
                         if target_end <= start:
                             continue
+                        active_end[target_idx] = max(active_end[target_idx], target_end)
                         buffers[target_idx][start:target_end] += sympathetic[
                             : target_end - start
                         ]
@@ -947,7 +954,8 @@ def _render_shared_body_memory(
                 state.active_fret[idx] = int(fret)
                 last_start[idx] = int(start)
             else:
-                target = buffers[6]
+                idx = 6
+                target = buffers[idx]
                 action = str(ev["action"])
                 parameters = ev.get("parameters") or {}
                 if technique_transition_memory > 1e-15:
@@ -959,6 +967,7 @@ def _render_shared_body_memory(
                         action,
                         parameters,
                         technique_transition_memory,
+                        active_end,
                     )
                 stereo = render_acoustic_guitar_action(
                     action,
@@ -971,6 +980,7 @@ def _render_shared_body_memory(
 
             end = min(int(n), start + len(stereo))
             if end > start:
+                active_end[idx] = max(active_end[idx], end)
                 target[start:end] += stereo[:end - start]
                 attack_n = min(end - start, max(8, int(0.012 * int(sr))))
                 attack = stereo[:attack_n]

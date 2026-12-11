@@ -68,7 +68,13 @@ def test_render_pipeline_has_no_family_specific_piano_branch():
     assert "engine_for_patch" in text
 
 
-def test_registry_accepts_additive_engine_without_renderer_change():
+def test_registry_accepts_additive_engine_without_renderer_change(monkeypatch):
+    from code_composer.audio.engines import registry
+    registry.registered_engines()
+    # Keep test extensions out of subsequent registry and distribution audits.
+    monkeypatch.setattr(registry, "_ENGINES", registry._ENGINES.copy())
+    monkeypatch.setattr(registry, "_ALIASES", registry._ALIASES.copy())
+
     class DummyEngine(InstrumentEngine):
         name = "test_dummy_engine"
         def render_note(self, midi, duration_s, sr, patch, *, velocity=1.0, performance=None):

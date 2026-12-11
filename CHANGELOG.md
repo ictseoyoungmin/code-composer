@@ -1,3 +1,12 @@
+## v1.20.0 — Editable projects
+
+- Preserve Song, Performance Score, renderer pins, revision history and optional QA in editable v2 checkpoints. Continue existing Music IR workflows with v1.
+- Prepare projects, check mechanics, revise individual events and phrases, automate the mix, and inspect actual audio differences.
+- Resolve simultaneous guitar fingerings together. Provide fixed piano headroom for new drafts and preserve legacy gain for existing scores.
+- Check each violin and physical guitar independently. Signal failed QA to automation.
+- Export explicit pedal curves as CC64, account for unmapped actions and preserve meter timing in staged MIDI and stem delivery.
+- See the [migration and listening notes](docs/releases/v1.20.0.md).
+
 ## v1.19.2 — Piano Decay and Balanced Grand — 2026-11-25
 
 - Preserve each piano string’s natural decay when applying the damper envelope. Invalidate cached piano previews rendered with the previous envelope.

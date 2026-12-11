@@ -2,7 +2,7 @@
   <img src="skills/code-composer/assets/icon.svg" width="180" alt="Code Composer icon">
   <h1>Code Composer</h1>
   <p>
-    <img src="https://img.shields.io/badge/version-v1.19.2-59636e" alt="Version v1.19.2">
+    <img src="https://img.shields.io/badge/version-v1.20.0-59636e" alt="Version v1.20.0">
     <a href="https://github.com/ictseoyoungmin/code-composer/actions/workflows/ci.yml"><img src="https://github.com/ictseoyoungmin/code-composer/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
     <img src="https://img.shields.io/badge/Python-3.10%2B-blue" alt="Python 3.10+">
     <img src="https://img.shields.io/badge/Agent%20Skill-Deterministic%20Music-8b6f47" alt="Agent Skill: Deterministic Music">
@@ -16,7 +16,7 @@ Code Composer turns explicit musical intent into editable structured music, dete
 
 It is designed for workflows where the composition should remain inspectable, revisable, and portable instead of disappearing inside a black-box generation step.
 
-> **[v1.19.2](docs/releases/v1.19.2.md):** fixes per-string piano decay and adds the optional Balanced concert grand preset.
+> **[v1.20.0 · Editable projects](docs/releases/v1.20.0.md)** adds checked score edits, phrase transforms, mix automation, audible change reports, per-track mechanical QA and editable Song + Score exchange. It includes fixes for sustain pedals, guitar actions and non-quarter meters in MIDI and DAW delivery.
 
 > **v1.19.0 acoustic-guitar release (2026-10-03):** adds a deterministic steel-string acoustic-guitar performance system spanning string/fret authority, right- and left-hand technique, fingerstyle/arpeggio, continuous down/up strumming and mute mechanics, same-guitar percussive actions, and persistent six-string/body coupling. AG09 production closure passed five human-listened dogfoods, including a recognizable public-domain song reference and a single-track integration performance with technique transitions.
 
@@ -79,6 +79,21 @@ code-composer-presets list
 
 ## Quick start
 
+### Check, render and share an editable project
+
+From this checkout, try a complete authored project. Its files are development examples and do not ship with the standalone skill.
+
+```bash
+piece=examples/cr03/lantern_current
+code-composer-song check "$piece/song.json" "$piece/performance_score.json"
+code-composer-song render "$piece/song.json" "$piece/performance_score.json" demo.wav resolved.json
+code-composer-delivery resolved.json delivery
+code-composer-exchange export "$piece/song.json" demo.ccx --score "$piece/performance_score.json" --author Composer --qa
+code-composer-exchange import demo.ccx restored
+```
+
+To start fresh, author a Song and run `code-composer-song prepare song.json new-project`. Fill the empty event lists in the new Performance Score before running `check`. See the [editing workflow](skills/code-composer/kit/workflows/revise.md) and [project exchange](skills/code-composer/kit/workflows/exchange.md).
+
 ### Render a minimal deterministic fixture
 
 The repository includes a tiny synthetic protocol fixture for smoke testing:
@@ -133,7 +148,7 @@ Analyzers provide evidence; they do not silently rewrite the composition. The ed
 
 ```text
 code-composer                 render Music IR
-code-composer-song            validate/lower/render/revise/compare/preview/qa Composer-first Song + Performance Score
+code-composer-song            prepare/check/validate/lower/render/revise/compare/preview/qa Composer-first Song + Performance Score
 code-composer-compose         pre-refactor brief → Music IR path
 code-composer-midi            export MIDI
 code-composer-collab          create a collaboration bundle
@@ -153,6 +168,7 @@ Current built-in engine families include:
 - piano;
 - bowed string and physically-inspired bowed waveguide / violin;
 - plucked electric bass;
+- resonant plucked strings;
 - steel-string acoustic guitar with explicit performance mechanics and persistent coupled-string/body state;
 - acoustic-kit percussion;
 - generic graph-based instruments.
