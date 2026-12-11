@@ -36,7 +36,7 @@ STEM_CACHE_FORMAT = "code-composer-preview-stem-cache/v1"
 
 # Explicit renderer epoch. Any source change that can alter dry-track samples must bump
 # this value so persistent caches cannot silently survive an engine implementation change.
-STEM_CACHE_RENDERER_EPOCH = "cr05-renderer-epoch-2"
+STEM_CACHE_RENDERER_EPOCH = "cr05-renderer-epoch-3"
 
 
 class PreviewValidationError(ValueError):
@@ -237,7 +237,7 @@ def _load_or_render_stem(
                 and meta.get("stem_sha256") == _file_sha256(stem_path)
             )
             if valid_meta:
-                candidate = np.load(stem_path, allow_pickle=False)
+                candidate = np.load(stem_path, allow_pickle=False, mmap_mode="r")
                 if candidate.dtype == np.float64 and candidate.shape == (n, 2):
                     buf = candidate
                     hit = True

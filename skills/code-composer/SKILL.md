@@ -1,6 +1,6 @@
 ---
 name: code-composer
-description: Use for composing, revising, rendering, validating, exchanging, or delivering music with the deterministic Code Composer engine. Use when work should remain editable as canonical Music IR, when evidence-driven musical revision is needed, when two Code Composer users exchange lossless .ccx checkpoints, or when exporting MIDI/stems/reference audio for an external collaborator.
+description: Use for composing, revising, rendering, validating, exchanging, or delivering music with the deterministic Code Composer engine. Use when work should remain editable as a Song and Performance Score or as Music IR, when evidence-driven musical revision is needed, when two Code Composer users exchange lossless .ccx checkpoints, or when exporting MIDI/stems/reference audio for an external collaborator.
 ---
 
 # Code Composer
@@ -37,7 +37,7 @@ When source inspection is necessary, read `kit/SOURCE_MAP.md` first and inspect 
 ## Workflow routing
 
 - Composer-first Song contract validation: `kit/workflows/song-contract.md`
-- Historical Music IR composition/render path: `kit/workflows/compose.md`
+- New compositions and existing Music IR projects: `kit/workflows/compose.md`
 - Factory sound selection: `kit/workflows/select-preset.md`
 - Human-playable violin realization: `kit/workflows/violin-performance.md`
 - Measured violin bridge-admittance fitting: `kit/workflows/fit-bridge-admittance.md`
@@ -63,7 +63,8 @@ When source inspection is necessary, read `kit/SOURCE_MAP.md` first and inspect 
 - Resolved IR is the exact deterministic realization state.
 - Reference WAV is the timbre/mix authority for external collaborators.
 - MIDI is an interchange representation, not a faithful representation of Code Composer synthesis/DSP.
-- `.ccx` is the lossless Code Composer-to-Code Composer handoff format.
+- For new work, use `code-composer-song prepare`, author the events, then run `check`. Keep the pinned Song with its matching Performance Score.
+- Exchange Song and Performance Score in `.ccx` v2 with `--score` and `--qa`. Preserve the revision record when re-exporting a checked edit. Music IR checkpoints use v1.
 - External delivery is one-way; do not infer unsupported DAW edits back into canonical IR.
 
 ## Musical-content firewall

@@ -42,9 +42,10 @@ class PianoEngine(InstrumentEngine):
         from ..piano import render_piano_track_with_controls
         return render_piano_track_with_controls(events, n, sr, resolved, beat_s)
 
-    def post_process_track(self, stereo, sr, patch, events, beat_s):
+    def post_process_track(self, stereo, sr, patch, events, beat_s, *, headroom_db=None, diagnostics=None):
         from ..piano import apply_piano_soundboard
-        return apply_piano_soundboard(stereo, sr, patch, events, beat_s)
+        return apply_piano_soundboard(stereo, sr, patch, events, beat_s,
+                                      headroom_db=headroom_db, diagnostics=diagnostics)
 
     def _resolve(self, subject, patch):
         if not isinstance(patch, dict):

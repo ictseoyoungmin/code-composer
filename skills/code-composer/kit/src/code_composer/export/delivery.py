@@ -7,7 +7,9 @@ from pathlib import Path
 import re
 import shutil
 import struct
+from tempfile import TemporaryDirectory
 from typing import Any
+import wave
 
 import numpy as np
 
@@ -33,7 +35,21 @@ def _safe_name(value: str, fallback: str) -> str:
 
 
 def _sha256(path: Path) -> str:
-    return sha256(path.read_bytes()).hexdigest()
+    digest = sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _stem_header(frames: int, sr: int) -> bytes:
+    # Stereo IEEE float with a FACT chunk for DAW compatibility.
+    size = frames * 8
+    return (
+        b"RIFF" + struct.pack("<I", 48 + size) + b"WAVEfmt "
+        + struct.pack("<IHHIIHH", 16, 3, 2, sr, sr * 8, 8, 32)
+        + b"fact" + struct.pack("<II", 4, frames) + b"data" + struct.pack("<I", size)
+    )
 
 
 def _write_float32_wav(path: Path, audio: np.ndarray, sr: int) -> None:
@@ -51,22 +67,10 @@ def _write_float32_wav(path: Path, audio: np.ndarray, sr: int) -> None:
     if not np.all(np.isfinite(x)):
         raise DeliveryExportError("delivery stem contains non-finite samples")
 
-    channels = 2
-    bits = 32
-    block_align = channels * (bits // 8)
-    byte_rate = sr * block_align
-    data = x.tobytes(order="C")
-    # IEEE float (format tag 3) plus FACT chunk for broad DAW compatibility.
-    fmt = struct.pack("<HHIIHH", 3, channels, sr, byte_rate, block_align, bits)
-    fact = struct.pack("<I", len(x))
-    chunks = (
-        b"fmt " + struct.pack("<I", len(fmt)) + fmt,
-        b"fact" + struct.pack("<I", len(fact)) + fact,
-        b"data" + struct.pack("<I", len(data)) + data,
-    )
-    body = b"WAVE" + b"".join(chunks)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+    with path.open("wb") as stream:
+        stream.write(_stem_header(len(x), sr))
+        stream.write(np.ascontiguousarray(x))
 
 
 def _automation_lane(automation: dict[str, dict[str, Any]], target: str):
@@ -100,7 +104,8 @@ def _track_delivery_buffer(
     auto = _automation_lane(automation, f"track.{tid}.gain")
     if auto is not None:
         sig = sig * np.asarray(auto, dtype=np.float64)[:, None]
-    sig = apply_pan(sig, route.get("pan", 0.0))
+    pan = _automation_lane(automation, f"track.{tid}.pan")
+    sig = apply_pan(sig, route.get("pan", 0.0) if pan is None else pan)
     # Shared sends, bus processing, sidechains and master FX are intentionally
     # not printed into track stems. Those interactions are non-additive and
     # remain represented by reference_mix.wav + resolved_ir.json.
@@ -196,17 +201,21 @@ def export_per_track_midi(
             "midi_channel": info["channel"],
             "percussion_channel": info["percussion_channel"],
             "note_events": info["note_events"],
+            "cc64_events": info["cc64_events"],
+            "omitted_events": info["omitted_events"],
+            "omissions": info["omissions"],
         })
     return {"directory": str(out_dir), "ppq": ppq, "tracks": tracks}
 
 
 def _delivery_notes(manifest: dict[str, Any]) -> str:
+    midi = manifest["midi"]
     lines = [
         "Code Composer External Delivery",
         "===============================",
         "",
         f"Title: {manifest['title']}",
-        f"Tempo: {manifest['transport'].get('bpm')} BPM",
+        f"Tempo: {manifest['transport']['bpm']} denominator beats/minute ({midi['quarter_note_bpm']:g} MIDI quarter notes/minute)",
         f"Time signature: {manifest['midi']['time_signature'][0]}/{manifest['midi']['time_signature'][1]}",
         "",
         "Import guidance",
@@ -214,18 +223,132 @@ def _delivery_notes(manifest: dict[str, Any]) -> str:
         "1. Use reference_mix.wav as the authoritative sound/mix reference.",
         "2. Import the full-song MIDI for arrangement/structure or midi/*.mid for isolated tracks.",
         "3. stems/*.wav are time-aligned 32-bit float stereo sources from bar/beat zero.",
-        "4. Graph-mode stems include track route gain/pan/track-gain automation, but not shared sends, buses, sidechains or master FX.",
+        "4. Graph-mode stems include track gain and pan automation. Shared sends, buses, sidechains and master FX remain in the reference.",
         "5. Recreate shared mix interactions using resolved_ir.json and the reference mix; stems are intentionally not claimed to sum exactly to the mastered reference.",
         "6. MIDI program changes are omitted because Code Composer timbre cannot be represented faithfully by General MIDI patches.",
         "",
         "Canonical limitations",
         "---------------------",
         "- Current canonical IR has one global BPM rather than a tempo map.",
-        "- Current transport stores beats_per_bar but no denominator; MIDI states n/4 because the engine beat is a quarter note.",
-        "- No canonical continuous MIDI CC/pitch-bend lane exists in this release, so delivery does not invent controller data.",
+        "- MIDI uses the authored meter. Legacy IR without beat_unit defaults to quarter notes.",
+        f"- Explicit sustain curves map to 7-bit CC64 ({midi['cc64_events']} messages). Other CC lanes and pitch bends are omitted.",
+        f"- {midi['omitted_events']} actions or controls have no faithful MIDI mapping. See the audio and resolved IR for these events.",
         "",
     ]
+    for track in midi["tracks"]:
+        for item in track["omissions"]:
+            lines.append(f"  {track['track_id']}: {item['count']} x {item['name']} ({item['event_type']})")
     return "\n".join(lines)
+
+
+def _variable_files(manifest: dict) -> dict[Path, str]:
+    """Only recognize generated filenames, even when reading an old manifest."""
+    full = manifest["files"]["full_midi"]
+    if (not isinstance(full, str) or not full.endswith(".mid") or Path(full).name != full
+            or "\\" in full or ":" in full or full != manifest["midi"]["midi_path"]):
+        raise DeliveryExportError("invalid full MIDI filename")
+    files = {Path(full): manifest["hashes"]["full_midi_sha256"]}
+    for index, track in enumerate(manifest["tracks"], 1):
+        name = f"{index:02d}_{_safe_name(track['track_id'], f'track_{index}')}"
+        for key, directory, suffix in (("midi", "midi", ".mid"), ("stem", "stems", ".wav")):
+            item = track[key]
+            if item["file"] != name + suffix or item["track_id"] != track["track_id"]:
+                raise DeliveryExportError("invalid per-track delivery filename or track assignment")
+            files[Path(directory) / item["file"]] = item["sha256"]
+    return files
+
+
+def _verify_staged_delivery(stage: Path, manifest: dict) -> None:
+    files = _variable_files(manifest)
+    for field in ("reference_mix", "resolved_ir", "delivery_notes"):
+        files[Path(manifest["files"][field])] = manifest["hashes"][field + "_sha256"]
+    actual = {path.relative_to(stage) for path in stage.rglob("*") if path.is_file()}
+    if actual != set(files) | {Path("manifest.json")}:
+        raise DeliveryExportError("staged delivery file set does not match manifest")
+    if (stage / "manifest.json").read_text(encoding="utf-8") != json.dumps(manifest, ensure_ascii=False, indent=2) + "\n":
+        raise DeliveryExportError("staged delivery manifest mismatch")
+    if manifest["midi"]["midi_sha256"] != manifest["hashes"]["full_midi_sha256"]:
+        raise DeliveryExportError("full MIDI hash mismatch")
+    for rel, expected in files.items():
+        if _sha256(stage / rel) != expected:
+            raise DeliveryExportError(f"staged delivery hash mismatch: {rel}")
+
+    sr = manifest["stems"]["sample_rate"]
+    frames = manifest["stems"]["timeline_frames"]
+    try:
+        with wave.open(str(stage / "reference_mix.wav"), "rb") as wav:
+            if wav.getframerate() != sr or wav.getnchannels() != 2 or wav.getnframes() != frames:
+                raise DeliveryExportError("reference WAV does not match the stereo stem timeline")
+            wav.setpos(frames - 1)
+            if len(wav.readframes(1)) != 2 * wav.getsampwidth():
+                raise DeliveryExportError("truncated reference WAV")
+    except (wave.Error, EOFError) as exc:
+        raise DeliveryExportError("invalid reference WAV") from exc
+    header = _stem_header(frames, sr)
+    for track in manifest["tracks"]:
+        stem = track["stem"]
+        path = stage / "stems" / stem["file"]
+        with path.open("rb") as stream:
+            if (stem["frames"] != frames or stem["sample_rate"] != sr
+                    or stream.read(len(header)) != header or path.stat().st_size != len(header) + frames * 8):
+                raise DeliveryExportError(f"invalid or misaligned delivery stem: {path.name}")
+
+
+def _obsolete_files(out_dir: Path, targets: set[Path]) -> set[Path]:
+    old = out_dir / "manifest.json"
+    if old.is_symlink() or not old.is_file():
+        return set()
+    try:
+        manifest = json.loads(old.read_bytes())
+        previous = _variable_files(manifest) if manifest["format"] == DELIVERY_FORMAT else {}
+    except (KeyError, TypeError, ValueError):
+        # No trustworthy inventory. Leave unlisted paths alone.
+        return set()
+    obsolete = set()
+    for rel in previous.keys() - targets:
+        path = out_dir / rel
+        if (not path.parent.is_symlink() and not path.is_symlink()
+                and path.is_file() and _sha256(path) == previous[rel]):
+            obsolete.add(rel)
+    return obsolete
+
+
+def _publish_delivery(stage: Path, out_dir: Path) -> None:
+    if not out_dir.exists():
+        stage.replace(out_dir)
+        return
+
+    # Refresh only generated paths in a reused directory. Keep unrelated
+    # files intact and roll back replacements if publishing fails.
+    backup = stage.parent / "previous"
+    targets = {p.relative_to(stage) for p in stage.rglob("*") if p.is_file()}
+    obsolete = _obsolete_files(out_dir, targets)
+    published = []
+    saved = []
+    created_dirs = []
+    try:
+        for rel in sorted(targets | obsolete, key=lambda p: (p.name == "manifest.json", p)):
+            target = out_dir / rel
+            if target.parent.is_symlink() or target.is_symlink() or (target.exists() and not target.is_file()):
+                raise DeliveryExportError(f"invalid delivery target: {target}")
+            if not target.parent.exists():
+                target.parent.mkdir()
+                created_dirs.append(target.parent)
+            if target.exists():
+                (backup / rel).parent.mkdir(parents=True, exist_ok=True)
+                target.replace(backup / rel)
+                saved.append(rel)
+            if rel in targets:
+                (stage / rel).replace(target)
+                published.append(rel)
+    except BaseException:
+        for rel in reversed(published):
+            (out_dir / rel).unlink()
+        for rel in saved:
+            (backup / rel).replace(out_dir / rel)
+        for directory in created_dirs:
+            directory.rmdir()
+        raise
 
 
 def export_external_delivery(
@@ -237,6 +360,24 @@ def export_external_delivery(
     stem: str | None = None,
 ) -> dict[str, Any]:
     out_dir = Path(out_dir)
+    if stem and (Path(stem).name != stem or "\\" in stem or ":" in stem):
+        raise DeliveryExportError("stem must be a filename without a directory")
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=out_dir.parent, prefix=".delivery-") as tmp:
+        stage = Path(tmp) / "bundle"
+        manifest = _build_delivery(resolved_ir, stage, reference_wav, ppq, stem)
+        _verify_staged_delivery(stage, manifest)
+        _publish_delivery(stage, out_dir)
+    return {
+        "manifest": manifest,
+        "manifest_path": str(out_dir / "manifest.json"),
+        "full_midi_path": str(out_dir / manifest["files"]["full_midi"]),
+        "reference_mix_path": str(out_dir / "reference_mix.wav"),
+        "resolved_ir_path": str(out_dir / "resolved_ir.json"),
+    }
+
+
+def _build_delivery(resolved_ir, out_dir: Path, reference_wav, ppq, stem) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     title = str(resolved_ir.get("meta", {}).get("title", "Code Composer Song"))
     stem = stem or _safe_name(title, "code_composer_song")
@@ -314,9 +455,9 @@ def export_external_delivery(
         "interchange_policy": {
             "midi_program_changes": "omitted_to_avoid_misrepresenting_code_composer_timbre",
             "tempo_map": "not_exported_current_canonical_ir_has_single_global_bpm",
-            "time_signature": "beats_per_bar_exported_as_n_over_4_engine_beat_is_quarter_note",
-            "continuous_cc": "not_exported_no_canonical_cc_lane_in_v1.17_m3",
-            "pitch_bend": "not_exported_no_canonical_pitch_bend_lane_in_v1.17_m3",
+            "time_signature": midi_manifest["time_signature_source"],
+            "continuous_cc": "explicit_sustain_as_cc64_no_canonical_cc_lane",
+            "pitch_bend": "not_exported_no_canonical_pitch_bend_lane",
         },
     }
 
@@ -328,10 +469,4 @@ def export_external_delivery(
     manifest_path.write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
-    return {
-        "manifest": manifest,
-        "manifest_path": str(manifest_path),
-        "full_midi_path": str(full_midi_path),
-        "reference_mix_path": str(reference_dst),
-        "resolved_ir_path": str(resolved_path),
-    }
+    return manifest

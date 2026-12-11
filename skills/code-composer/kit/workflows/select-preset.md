@@ -4,6 +4,6 @@
 2. Translate the user's sonic intent into required capabilities and limitations.
 3. Shortlist by engine/family/recommended role and expression capabilities.
 4. Choose a preset as a starting sound resource, not as a compositional reference.
-5. If necessary, author small song-local `patch_overrides` from the current song's needs.
-6. Compile the brief and verify that canonical Music IR contains a fully materialized patch plus exact preset provenance.
+5. Set the Song instrument’s `render_lock.preset` and `preset_version` for an exact choice.
+6. Use `code-composer-song prepare` for new work or `lower` for existing projects. Check the plan’s instrument resolutions before writing notes.
 7. Render and judge the sound in the actual arrangement. If it does not serve the composition, change/adapt the preset; do not force the composition to fit it.

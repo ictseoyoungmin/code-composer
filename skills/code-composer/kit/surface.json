@@ -1,6 +1,6 @@
 {
   "name": "code-composer",
-  "version": "1.17.0",
+  "version": "1.20.0",
   "skill_root": ".",
   "principles": {
     "examples_teach": "operation_never_taste",
@@ -13,7 +13,8 @@
     },
     "compose": {
       "entrypoint": "code-composer-compose",
-      "workflow": "workflows/compose.md"
+      "workflow": "workflows/compose.md",
+      "legacy": true
     },
     "midi": {
       "entrypoint": "code-composer-midi",
@@ -25,7 +26,11 @@
     },
     "exchange": {
       "entrypoint": "code-composer-exchange",
-      "workflow": "workflows/exchange.md"
+      "workflow": "workflows/exchange.md",
+      "formats": [
+        "code-composer-exchange/v1",
+        "code-composer-exchange/v2"
+      ]
     },
     "delivery": {
       "entrypoint": "code-composer-delivery",
@@ -45,18 +50,31 @@
     },
     "song_contract": {
       "entrypoint": "code-composer-song",
-      "workflow": "workflows/song-contract.md"
+      "workflow": "workflows/song-contract.md",
+      "commands": [
+        "prepare",
+        "check",
+        "validate",
+        "lower",
+        "render",
+        "revise",
+        "compare-revision",
+        "preview",
+        "qa"
+      ]
     }
   },
   "instrument_engines": {
     "registry": "src/code_composer/audio/engines/registry.py",
     "builtins": [
-      "generic",
-      "piano",
+      "acoustic_guitar",
       "bowed_string",
       "bowed_waveguide",
+      "generic",
+      "percussion",
+      "piano",
       "plucked_bass",
-      "percussion"
+      "resonant_pluck"
     ],
     "contract": "contracts/instrument-engines.md",
     "bowed_string_contract": "contracts/bowed-string.md",
@@ -98,6 +116,7 @@
     "qa_request_schema": "schemas/qa_request.schema.json",
     "qa_report_schema": "schemas/qa_report.schema.json",
     "qa_comparison_schema": "schemas/qa_comparison.schema.json",
-    "qa": "src/code_composer/execution/qa.py"
+    "qa": "src/code_composer/execution/qa.py",
+    "authoring": "src/code_composer/execution/authoring.py"
   }
 }

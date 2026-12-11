@@ -719,7 +719,8 @@ def piano_tail_seconds(patch:dict):
     return max(float(damper.get('release_s',0.20)),float(damper.get('pedal_release_s',1.65)))
 
 
-def apply_piano_soundboard(stereo,sr,patch,events=None,beat_s=1.0):
+def apply_piano_soundboard(stereo, sr, patch, events=None, beat_s=1.0, *,
+                           headroom_db=None, diagnostics=None):
     """Low-level track-wide soundboard / sympathetic-coupling approximation.
 
     Unlike per-note resonance, this operates on the summed piano track so notes in a
@@ -794,9 +795,21 @@ def apply_piano_soundboard(stereo,sr,patch,events=None,beat_s=1.0):
     else:
         pedal_modal=np.zeros_like(x)
     y=x+wet*(gain+pedal_gain*mask[:,None])+modal+pedal_modal
-    peak=float(np.max(np.abs(y)))
-    if peak>1.0:
-        y/=peak
+    peak = float(np.max(np.abs(y)))
+    if headroom_db is None:
+        # Old scores and raw IR keep the exact division path and its rounding.
+        if peak > 1.0:
+            y /= peak
+        scale = 1.0 / max(1.0, peak)
+    else:
+        if not 0 <= float(headroom_db) <= 36:
+            raise ValueError("piano_headroom_db must be in [0,36]")
+        scale = 10.0 ** (-float(headroom_db) / 20.0)
+        y *= scale
+    if diagnostics is not None:
+        diagnostics.update(piano_gain_policy="fixed" if headroom_db is not None else "legacy_peak",
+                           soundboard_peak=peak, soundboard_gain=scale,
+                           piano_headroom_db=headroom_db)
     return y
 
 

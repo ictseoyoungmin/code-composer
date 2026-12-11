@@ -2,6 +2,7 @@
 
 | Capability | Purpose | Public surface |
 |---|---|---|
+| Create and check a project | Pin a new Song, draft an empty Performance Score and validate instrument mechanics | `code-composer-song prepare` / `check` |
 | Render | Validate and render canonical Music IR | `code-composer` |
 | Song / artistic performance path | Validate Song, lower deterministic Execution Plan, and render an authored exact Performance Score, including explicit pitched-note, drum-hit, and supported control events | `code-composer-song` |
 | Listen / critique / revision | Apply Composer-authored targeted Performance Score revisions with exact provenance and matched A/B rendering | `code-composer-song revise` / `compare-revision` |
@@ -95,8 +96,8 @@ S15 adds an explicit deterministic ensemble-performance layer after phrase/orche
 - Maximum extra lifetime is reported through the engine `tail_seconds(patch)` contract so the renderer allocates the full tail.
 - Numeric pitch/vibrato/release-damping expression is supported; no song-specific ornament-to-tail table is inferred.
 
-## v1.19 AG00 acoustic-guitar foundation
+## Acoustic guitar
 
-AG00 adds the `acoustic_guitar` engine boundary and a deliberately provisional `acoustic_guitar.steel_foundation` preset used only to prove end-to-end routing. Acoustic-guitar fidelity is **not** closed at AG00; AG01 owns the first listening bottleneck.
+New projects prepared with unlocked steel-string guitar use `acoustic_guitar.steel_stateful_performance`. Author string and fret choices, right- and left-hand techniques, arpeggio and strum gestures, mutes and body taps. Simultaneous notes use distinct strings. The foundation preset remains available for earlier projects.
 
 The canonical Performance Score now has engine-scoped `instrument_performance` note payloads and `instrument_action` events. Core validation preserves deterministic structure while the resolved engine owns their semantics. Instrument mechanics realization is also engine-routed; the existing violin realization moved behind the bowed-waveguide engine hook without changing authored note authority.

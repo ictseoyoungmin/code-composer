@@ -237,6 +237,911 @@
         }
       }
     },
+    "expression": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "number"
+      }
+    },
+    "note": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "start_beat",
+        "duration_beats",
+        "midi",
+        "velocity"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "const": "note"
+        },
+        "start_beat": {
+          "type": "number",
+          "minimum": 0
+        },
+        "duration_beats": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "midi": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 127
+        },
+        "velocity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "articulation": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "expression": {
+          "$ref": "#/$defs/expression"
+        },
+        "piano_attack_offset_ms": {
+          "type": "number",
+          "minimum": -20,
+          "maximum": 20
+        },
+        "instrument_performance": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/instrument_payload_value"
+          }
+        }
+      }
+    },
+    "pedal_point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "offset_beats",
+        "position"
+      ],
+      "properties": {
+        "offset_beats": {
+          "type": "number",
+          "minimum": 0
+        },
+        "position": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "sustain_pedal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "start_beat",
+        "duration_beats",
+        "points"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "const": "sustain_pedal"
+        },
+        "start_beat": {
+          "type": "number",
+          "minimum": 0
+        },
+        "duration_beats": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "points": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/pedal_point"
+          }
+        }
+      }
+    },
+    "event": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/note"
+        },
+        {
+          "$ref": "#/$defs/drum_hit"
+        },
+        {
+          "$ref": "#/$defs/instrument_action"
+        },
+        {
+          "$ref": "#/$defs/sustain_pedal"
+        }
+      ]
+    },
+    "drum_hit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "start_beat",
+        "duration_beats",
+        "drum",
+        "velocity"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "const": "drum"
+        },
+        "start_beat": {
+          "type": "number",
+          "minimum": 0
+        },
+        "duration_beats": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "drum": {
+          "enum": [
+            "kick",
+            "snare",
+            "snare_center",
+            "snare_ghost",
+            "snare_rimshot",
+            "snare_cross_stick",
+            "hat",
+            "hat_tight_closed",
+            "hat_closed",
+            "hat_half_open",
+            "hat_open",
+            "hat_pedal",
+            "hat_foot_splash",
+            "tom_high",
+            "tom_high_edge",
+            "tom_mid",
+            "tom_mid_edge",
+            "tom_floor",
+            "tom_floor_edge",
+            "ride",
+            "crash"
+          ]
+        },
+        "velocity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "pan": {
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        }
+      }
+    },
+    "instrument_payload_value": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/instrument_payload_value"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/instrument_payload_value"
+          }
+        }
+      ]
+    },
+    "instrument_action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "start_beat",
+        "duration_beats",
+        "action",
+        "parameters"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "const": "instrument_action"
+        },
+        "start_beat": {
+          "type": "number",
+          "minimum": 0
+        },
+        "duration_beats": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "action": {
+          "$ref": "#/$defs/id"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/instrument_payload_value"
+          }
+        }
+      }
+    },
+    "set_pitch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "event_id",
+        "midi"
+      ],
+      "properties": {
+        "op": {
+          "const": "set_pitch"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "event_id": {
+          "$ref": "#/$defs/id"
+        },
+        "midi": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 127
+        }
+      }
+    },
+    "set_velocity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "event_id",
+        "velocity"
+      ],
+      "properties": {
+        "op": {
+          "const": "set_velocity"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "event_id": {
+          "$ref": "#/$defs/id"
+        },
+        "velocity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "set_duration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "event_id",
+        "duration_beats"
+      ],
+      "properties": {
+        "op": {
+          "const": "set_duration"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "event_id": {
+          "$ref": "#/$defs/id"
+        },
+        "duration_beats": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "move_event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "event_id",
+        "start_beat"
+      ],
+      "properties": {
+        "op": {
+          "const": "move_event"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "event_id": {
+          "$ref": "#/$defs/id"
+        },
+        "start_beat": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "set_articulation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "event_id",
+        "articulation"
+      ],
+      "properties": {
+        "op": {
+          "const": "set_articulation"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "event_id": {
+          "$ref": "#/$defs/id"
+        },
+        "articulation": {
+          "$ref": "#/$defs/nonempty"
+        }
+      }
+    },
+    "set_expression": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "event_id",
+        "expression"
+      ],
+      "properties": {
+        "op": {
+          "const": "set_expression"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "event_id": {
+          "$ref": "#/$defs/id"
+        },
+        "expression": {
+          "$ref": "#/$defs/expression"
+        }
+      }
+    },
+    "set_pedal_curve": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "event_id",
+        "points"
+      ],
+      "properties": {
+        "op": {
+          "const": "set_pedal_curve"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "event_id": {
+          "$ref": "#/$defs/id"
+        },
+        "points": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/pedal_point"
+          }
+        }
+      }
+    },
+    "set_fingering": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "event_id",
+        "string",
+        "fret"
+      ],
+      "properties": {
+        "op": {
+          "const": "set_fingering"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "event_id": {
+          "$ref": "#/$defs/id"
+        },
+        "string": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6
+        },
+        "fret": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20
+        }
+      }
+    },
+    "remove_event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "event_id"
+      ],
+      "properties": {
+        "op": {
+          "const": "remove_event"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "event_id": {
+          "$ref": "#/$defs/id"
+        }
+      }
+    },
+    "insert_event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "event"
+      ],
+      "properties": {
+        "op": {
+          "const": "insert_event"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "event": {
+          "$ref": "#/$defs/event"
+        }
+      }
+    },
+    "replace_phrase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "event_ids",
+        "events"
+      ],
+      "properties": {
+        "op": {
+          "const": "replace_phrase"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "event_ids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "events": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/event"
+          }
+        }
+      }
+    },
+    "copy_phrase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "event_ids",
+        "id_map",
+        "offset_beats"
+      ],
+      "properties": {
+        "op": {
+          "const": "copy_phrase"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "event_ids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "id_map": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/id"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "offset_beats": {
+          "type": "number"
+        },
+        "target_track": {
+          "$ref": "#/$defs/id"
+        },
+        "transpose_semitones": {
+          "type": "integer",
+          "minimum": -127,
+          "maximum": 127
+        },
+        "velocity_factor": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "time_scale": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "gesture_id_map": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/nonempty"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/nonempty"
+          }
+        }
+      }
+    },
+    "set_strum_gesture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "event_ids",
+        "strum"
+      ],
+      "properties": {
+        "op": {
+          "const": "set_strum_gesture"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "event_ids": {
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "strum": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stroke_id",
+            "direction",
+            "from_string",
+            "to_string"
+          ],
+          "properties": {
+            "stroke_id": {
+              "$ref": "#/$defs/nonempty"
+            },
+            "direction": {
+              "enum": [
+                "up",
+                "down"
+              ]
+            },
+            "from_string": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 6
+            },
+            "to_string": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 6
+            },
+            "traversal_ms": {
+              "type": "number",
+              "minimum": 6,
+              "maximum": 180
+            },
+            "entry_strength": {
+              "type": "number",
+              "minimum": 0.15,
+              "maximum": 1
+            },
+            "acceleration": {
+              "type": "number",
+              "minimum": -1,
+              "maximum": 1
+            },
+            "pick_depth": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "attack_angle_deg": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 90
+            },
+            "follow_through": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "accent_position": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "accent_amount": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 0.75
+            }
+          }
+        }
+      }
+    },
+    "set_track_mix_pan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "pan"
+      ],
+      "properties": {
+        "op": {
+          "const": "set_track_mix_pan"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "pan": {
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        }
+      }
+    },
+    "set_track_mix_reverb_send": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "reverb_send"
+      ],
+      "properties": {
+        "op": {
+          "const": "set_track_mix_reverb_send"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "reverb_send": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "set_mix_automation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "track",
+        "parameter",
+        "points"
+      ],
+      "properties": {
+        "op": {
+          "const": "set_mix_automation"
+        },
+        "track": {
+          "$ref": "#/$defs/id"
+        },
+        "parameter": {
+          "enum": [
+            "gain",
+            "pan",
+            "reverb_send"
+          ]
+        },
+        "points": {
+          "type": "array"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "parameter": {
+                "const": "gain"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "points": {
+                "type": "array",
+                "minItems": 0,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "beat",
+                    "value"
+                  ],
+                  "properties": {
+                    "beat": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "value": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 2
+                    },
+                    "curve": {
+                      "enum": [
+                        "linear",
+                        "smooth"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "parameter": {
+                "const": "pan"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "points": {
+                "type": "array",
+                "minItems": 0,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "beat",
+                    "value"
+                  ],
+                  "properties": {
+                    "beat": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "value": {
+                      "type": "number",
+                      "minimum": -1,
+                      "maximum": 1
+                    },
+                    "curve": {
+                      "enum": [
+                        "linear",
+                        "smooth"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "parameter": {
+                "const": "reverb_send"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "points": {
+                "type": "array",
+                "minItems": 0,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "beat",
+                    "value"
+                  ],
+                  "properties": {
+                    "beat": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "value": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "curve": {
+                      "enum": [
+                        "linear",
+                        "smooth"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
     "op": {
       "oneOf": [
         {
@@ -250,6 +1155,54 @@
         },
         {
           "$ref": "#/$defs/shift_register"
+        },
+        {
+          "$ref": "#/$defs/set_pitch"
+        },
+        {
+          "$ref": "#/$defs/set_velocity"
+        },
+        {
+          "$ref": "#/$defs/set_duration"
+        },
+        {
+          "$ref": "#/$defs/move_event"
+        },
+        {
+          "$ref": "#/$defs/set_articulation"
+        },
+        {
+          "$ref": "#/$defs/set_expression"
+        },
+        {
+          "$ref": "#/$defs/set_pedal_curve"
+        },
+        {
+          "$ref": "#/$defs/set_fingering"
+        },
+        {
+          "$ref": "#/$defs/remove_event"
+        },
+        {
+          "$ref": "#/$defs/insert_event"
+        },
+        {
+          "$ref": "#/$defs/replace_phrase"
+        },
+        {
+          "$ref": "#/$defs/copy_phrase"
+        },
+        {
+          "$ref": "#/$defs/set_strum_gesture"
+        },
+        {
+          "$ref": "#/$defs/set_track_mix_pan"
+        },
+        {
+          "$ref": "#/$defs/set_track_mix_reverb_send"
+        },
+        {
+          "$ref": "#/$defs/set_mix_automation"
         }
       ]
     }

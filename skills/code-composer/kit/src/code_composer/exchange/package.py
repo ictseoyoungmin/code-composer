@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path, PurePosixPath
-import shutil
 import tempfile
 from typing import Any
 import zipfile
@@ -14,22 +13,25 @@ from .. import __version__
 from ..core.ir import validate_ir
 from ..pipeline.service import render_to_files
 from ..validation_contracts import validate_runtime_extensions
+from .project import PROJECT_FILES, PROJECT_FORMAT, QA_FILE, render_project, validate_project
 
 EXCHANGE_FORMAT = "code-composer-exchange/v1"
 HANDOFF_FORMAT = "code-composer-handoff/v1"
 REVISION_FORMAT = "code-composer-revisions/v1"
 WORKSPACE_STATE_FORMAT = "code-composer-exchange-workspace/v1"
 
-_REQUIRED = {
-    "manifest.json",
-    "composition/music_ir.json",
-    "composition/resolved_ir.json",
-    "provenance/revisions.json",
-    "handoff/handoff.json",
-    "audio/reference_mix.wav",
+_BASE_FILES = {
+    "music_ir": "composition/music_ir.json",
+    "resolved_ir": "composition/resolved_ir.json",
+    "reference_mix": "audio/reference_mix.wav",
+    "revisions": "provenance/revisions.json",
+    "handoff": "handoff/handoff.json",
 }
-_OPTIONAL = {"composition/plan.json", "composition/brief.json"}
-_ALLOWED = _REQUIRED | _OPTIONAL
+_CONTEXT = {"plan": "composition/plan.json", "brief": "composition/brief.json"}
+_OPTIONAL = set(_CONTEXT.values()) | {QA_FILE}
+_FILES = {**_BASE_FILES, **_CONTEXT, **PROJECT_FILES, "qa": QA_FILE}
+_REQUIRED = set(_BASE_FILES.values()) | {"manifest.json"}
+_ALLOWED = set(_FILES.values()) | {"manifest.json"}
 _STATE_DIR = ".code-composer"
 _STATE_FILE = f"{_STATE_DIR}/exchange_state.json"
 _BASE_IR_FILE = f"{_STATE_DIR}/base_music_ir.json"
@@ -184,6 +186,24 @@ def _zip_member_names(zf: zipfile.ZipFile) -> list[str]:
     return names
 
 
+def _file_map(payloads):
+    return {key: name for key, name in _FILES.items() if name in payloads}
+
+
+def _state_hashes(payloads, project):
+    keys = ["music_ir", "resolved_ir", "reference_mix", "handoff"]
+    if project:
+        keys.extend(PROJECT_FILES)
+    hashes = {f"{key}_sha256": _digest(payloads[_FILES[key]]) for key in keys}
+    if project:
+        hashes["score_revision_sha256"] = _canonical_hash(project["revision_records"]["revisions"][-1])
+    return hashes
+
+
+def _optional_hashes(payloads):
+    return {name: _digest(payloads[name]) for name in _OPTIONAL.intersection(payloads)}
+
+
 def _read_package(path: str | Path) -> dict[str, Any]:
     package_path = Path(path)
     if not package_path.is_file():
@@ -204,8 +224,18 @@ def _read_package(path: str | Path) -> dict[str, Any]:
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ExchangePackageError("exchange package contains invalid JSON") from exc
 
-    if manifest.get("format") != EXCHANGE_FORMAT:
+    if not all(isinstance(obj, dict) for obj in (manifest, music_ir, resolved_ir, revisions, handoff)):
+        raise ExchangePackageError("invalid exchange object")
+    if manifest.get("format") not in {EXCHANGE_FORMAT, PROJECT_FORMAT}:
         raise ExchangePackageError(f"unsupported exchange format: {manifest.get('format')!r}")
+    authored = manifest["format"] == PROJECT_FORMAT
+    project_members = set(PROJECT_FILES.values())
+    if authored and not project_members.issubset(payloads):
+        raise ExchangePackageError("incomplete authored project")
+    if not authored and (project_members | {QA_FILE}).intersection(payloads):
+        raise ExchangePackageError("v1 package cannot contain authored project members")
+    if manifest.get("files") != _file_map(payloads):
+        raise ExchangePackageError("manifest files do not match package payload")
     if handoff.get("format") != HANDOFF_FORMAT:
         raise ExchangePackageError("invalid handoff format")
     if handoff.get("status") not in {"working", "review", "approved_internal"}:
@@ -243,6 +273,8 @@ def _read_package(path: str | Path) -> dict[str, Any]:
     seen: set[str] = set()
     previous = None
     for index, record in enumerate(history):
+        if not isinstance(record, dict):
+            raise ExchangePackageError("invalid revision history entry")
         rid = record.get("revision_id")
         if not isinstance(rid, str) or not rid:
             raise ExchangePackageError(f"revision {index} has no revision_id")
@@ -274,18 +306,29 @@ def _read_package(path: str | Path) -> dict[str, Any]:
     if manifest.get("parent_revision_id") != history[-1].get("parent_revision_id"):
         raise ExchangePackageError("manifest parent does not match revision history head")
 
-    current_state = history[-1].get("state_hashes", {})
-    for key, member in {
-        "music_ir_sha256": "composition/music_ir.json",
-        "resolved_ir_sha256": "composition/resolved_ir.json",
-        "reference_mix_sha256": "audio/reference_mix.wav",
-        "handoff_sha256": "handoff/handoff.json",
-    }.items():
-        if current_state.get(key) != expected_hashes.get(member):
-            raise ExchangePackageError(f"head revision {key} does not match package payload")
+    head = history[-1]
+    if (manifest.get("author") != head["author"] or manifest.get("message") != head["message"]
+            or manifest.get("created_at") != head.get("created_at")
+            or manifest.get("handoff_status") != handoff["status"]):
+        raise ExchangePackageError("manifest does not match revision head or handoff")
+    if head["optional_hashes"] != _optional_hashes(payloads):
+        raise ExchangePackageError("head revision optional hashes do not match package payload")
+
+    project = {}
+    if authored:
+        try:
+            project = {key: json.loads(payloads[name]) for key, name in PROJECT_FILES.items()}
+            if QA_FILE in payloads:
+                project["qa"] = json.loads(payloads[QA_FILE])
+            validate_project(project, manifest, history, music_ir, resolved_ir, payloads[_FILES["reference_mix"]])
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+            raise ExchangePackageError(f"invalid authored project: {exc}") from exc
+    if head["state_hashes"] != _state_hashes(payloads, project):
+        raise ExchangePackageError("head revision state hashes do not match package payload")
 
     return {
         "path": package_path,
+        "project": project,
         "manifest": manifest,
         "music_ir": music_ir,
         "resolved_ir": resolved_ir,
@@ -304,27 +347,6 @@ def inspect_exchange_package(path: str | Path) -> dict[str, Any]:
     return manifest
 
 
-def _source_paths(source: Path, plan: Path | None, brief: Path | None) -> tuple[Path, Path | None, Path | None, Path | None]:
-    workspace = None
-    if source.is_dir():
-        workspace = source
-        music = source / "composition/music_ir.json"
-        if not music.is_file():
-            fallback = source / "music_ir.json"
-            if fallback.is_file():
-                music = fallback
-            else:
-                raise ExchangePackageError("workspace has no composition/music_ir.json")
-        if plan is None and (source / "composition/plan.json").is_file():
-            plan = source / "composition/plan.json"
-        if brief is None and (source / "composition/brief.json").is_file():
-            brief = source / "composition/brief.json"
-        return music, plan, brief, workspace
-    if not source.is_file():
-        raise ExchangePackageError(f"source does not exist: {source}")
-    return source, plan, brief, workspace
-
-
 def _workspace_parent(workspace: Path) -> dict[str, Any] | None:
     state_path = workspace / _STATE_FILE
     manifest_path = workspace / "manifest.json"
@@ -332,6 +354,8 @@ def _workspace_parent(workspace: Path) -> dict[str, Any] | None:
     handoff_path = workspace / "handoff/handoff.json"
     base_ir_path = workspace / _BASE_IR_FILE
     if not state_path.exists():
+        if manifest_path.is_file() and revisions_path.is_file():
+            raise ExchangePackageError("exchange workspace state is missing")
         return None
     for path in (manifest_path, revisions_path, handoff_path, base_ir_path):
         if not path.is_file():
@@ -345,16 +369,24 @@ def _workspace_parent(workspace: Path) -> dict[str, Any] | None:
         raise ExchangePackageError("unsupported workspace state format")
     if state.get("head_revision_id") != manifest.get("revision_id"):
         raise ExchangePackageError("workspace state head does not match manifest")
-    return {"manifest": manifest, "revisions": revisions, "handoff": handoff, "music_ir": base_ir}
-
-
-def _parent_context(parent_package: Path | None, workspace: Path | None) -> dict[str, Any] | None:
-    if parent_package is not None:
-        package = _read_package(parent_package)
-        return {k: package[k] for k in ("manifest", "revisions", "handoff", "music_ir")}
-    if workspace is not None:
-        return _workspace_parent(workspace)
-    return None
+    if (state["managed_hashes"] != manifest["hashes"]
+            or _digest(_json_bytes(base_ir)) != manifest["hashes"][_FILES["music_ir"]]):
+        raise ExchangePackageError("base Music IR or managed hashes do not match manifest")
+    project = {}
+    editable = set(_CONTEXT.values())
+    if manifest["format"] == PROJECT_FORMAT:
+        editable.update((_FILES["song"], _FILES["performance_score"]))
+    else:
+        editable.add(_FILES["music_ir"])
+    dirty = sorted(set(_workspace_dirty(workspace, state)) - editable)
+    if dirty:
+        raise DirtyWorkspaceError("uncheckpointed edits to generated files: " + ", ".join(dirty))
+    if manifest["format"] == PROJECT_FORMAT:
+        for key in ("revision_records", "render_pins", "qa"):
+            if _FILES[key] in manifest["hashes"]:
+                project[key] = _read_json(workspace / _FILES[key])
+    return {"manifest": manifest, "revisions": revisions, "handoff": handoff,
+            "music_ir": base_ir, "project": project}
 
 
 def _revision_id(
@@ -384,8 +416,16 @@ def _zip_write(path: Path, payloads: dict[str, bytes]) -> None:
             zf.writestr(info, payloads[name])
 
 
-def _sync_workspace(workspace: Path, package_path: Path) -> None:
-    package = _read_package(package_path)
+def _sync_workspace(workspace: Path, package_path: Path, package: dict) -> None:
+    state_path = workspace / _STATE_FILE
+    for name in _ALLOWED | {_STATE_FILE, _BASE_IR_FILE}:
+        target = workspace / name
+        if target.is_symlink() or target.parent.is_symlink():
+            raise ExchangePackageError(f"cannot sync through a workspace symlink: {name}")
+    if state_path.exists():
+        previous = _read_json(state_path)["managed_hashes"]
+        for name in _OPTIONAL.intersection(previous).difference(package["payloads"]):
+            (workspace / name).unlink(missing_ok=True)
     # Managed payload files + manifest are checkpoint state. Hidden base state is
     # intentionally outside the archive and supports lock/dirtiness validation.
     for name, data in package["payloads"].items():
@@ -421,67 +461,94 @@ def export_exchange_package(
     brief: str | Path | None = None,
     parent_package: str | Path | None = None,
     created_at: str | None = None,
+    score: str | Path | None = None,
+    revision_record: str | Path | None = None,
+    qa: bool = False,
+    remove_plan: bool = False,
+    remove_brief: bool = False,
+    upgrade_renderer: bool = False,
 ) -> dict[str, Any]:
     source = Path(source)
     out_path = Path(out_path)
     author = str(author).strip()
     if not author:
         raise ExchangePackageError("author must not be empty")
-    plan_path = Path(plan) if plan is not None else None
-    brief_path = Path(brief) if brief is not None else None
-    music_path, plan_path, brief_path, workspace = _source_paths(source, plan_path, brief_path)
-    music_ir = _read_json(music_path)
-    _validate_music_ir(music_ir)
+    workspace = source if source.is_dir() else None
+    parent = _workspace_parent(workspace) if workspace else None
+    if parent_package is not None:
+        if parent:
+            raise ExchangePackageError("workspace already owns its parent. Use --parent only with standalone sources")
+        parent = _read_package(parent_package)
+    parent_revision_id = parent["manifest"]["revision_id"] if parent else None
+    history = deepcopy(parent["revisions"]["revisions"]) if parent else []
 
-    parent = _parent_context(Path(parent_package) if parent_package is not None else None, workspace)
-    parent_revision_id = None
-    history: list[dict[str, Any]] = []
-    if parent is not None:
-        parent_revision_id = parent["manifest"].get("revision_id")
-        history = deepcopy(parent["revisions"].get("revisions", []))
-        _enforce_parent_locks(parent["music_ir"], music_ir, parent["handoff"])
+    authored = score is not None or bool(workspace and parent and parent["project"])
+    if parent and bool(parent["project"]) != authored:
+        raise ExchangePackageError("cannot change exchange format within a revision chain")
+    if not authored and (revision_record is not None or qa or upgrade_renderer):
+        raise ExchangePackageError("score revisions, QA and renderer upgrades require a Song and --score")
+    if workspace:
+        source = workspace / _FILES["song" if authored else "music_ir"]
+        if not authored and not source.exists() and not parent:
+            source = workspace / "music_ir.json"
+        if authored and score is None:
+            score = workspace / _FILES["performance_score"]
+        if out_path.resolve() in {(workspace / name).resolve() for name in _ALLOWED | {_STATE_FILE, _BASE_IR_FILE}}:
+            raise ExchangePackageError("cannot write archive over a managed workspace file")
+    inputs = (source, score, plan, brief, revision_record, parent_package)
+    if out_path.resolve() in {Path(path).resolve() for path in inputs if path is not None}:
+        raise ExchangePackageError("cannot overwrite exchange source or parent package")
+    payloads = {}
+    for key, value, remove in (("plan", plan, remove_plan), ("brief", brief, remove_brief)):
+        if remove and value is not None:
+            raise ExchangePackageError(f"cannot supply and remove {key} together")
+        if remove:
+            continue
+        name = _CONTEXT[key]
+        if value is None and workspace and (workspace / name).is_file():
+            value = workspace / name
+        if value is not None:
+            payloads[name] = _json_bytes(_read_json(Path(value)))
 
-    handoff = _normalize_handoff(
-        music_ir,
-        status=status,
-        requested_changes=requested_changes,
-        locked_scopes=locked_scopes,
-        notes=notes,
-    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".ccx-", dir=out_path.parent) as temp:
+        wav_path = Path(temp) / "reference_mix.wav"
+        project = {}
+        if authored:
+            song_doc = _read_json(source)
+            score_doc = _read_json(Path(score))
+            attached = _read_json(Path(revision_record)) if revision_record else None
+            try:
+                render, project = render_project(
+                    song_doc, score_doc, wav_path, parent=parent["project"] if parent else None,
+                    revision_record=attached, qa=qa, upgrade_renderer=upgrade_renderer,
+                )
+            except (ValueError, KeyError, TypeError) as exc:
+                raise ExchangePackageError(f"cannot render authored project: {exc}") from exc
+            music_ir = render["render_ir"]
+            payloads.update({_FILES[key]: _json_bytes(obj) for key, obj in project.items()})
+            # Preserve exact authored bytes, including whitespace and key order.
+            payloads[_FILES["song"]] = source.read_bytes()
+            payloads[_FILES["performance_score"]] = Path(score).read_bytes()
+        else:
+            music_ir = _read_json(source)
+            _validate_music_ir(music_ir)
+            render = render_to_files(music_ir, wav_path)
 
-    with tempfile.TemporaryDirectory(prefix="code-composer-exchange-") as tmp:
-        tmp = Path(tmp)
-        wav_path = tmp / "reference_mix.wav"
-        resolved_path = tmp / "resolved_ir.json"
-        render = render_to_files(music_ir, wav_path, resolved_path, None)
-        resolved_ir = render["resolved"]
-
-        payloads: dict[str, bytes] = {
-            "composition/music_ir.json": _json_bytes(music_ir),
-            "composition/resolved_ir.json": _json_bytes(resolved_ir),
-            "audio/reference_mix.wav": wav_path.read_bytes(),
-            "handoff/handoff.json": _json_bytes(handoff),
-        }
-        if plan_path is not None:
-            if not plan_path.is_file():
-                raise ExchangePackageError(f"plan does not exist: {plan_path}")
-            payloads["composition/plan.json"] = _json_bytes(_read_json(plan_path))
-        if brief_path is not None:
-            if not brief_path.is_file():
-                raise ExchangePackageError(f"brief does not exist: {brief_path}")
-            payloads["composition/brief.json"] = _json_bytes(_read_json(brief_path))
-
-        state_hashes = {
-            "music_ir_sha256": _digest(payloads["composition/music_ir.json"]),
-            "resolved_ir_sha256": _digest(payloads["composition/resolved_ir.json"]),
-            "reference_mix_sha256": _digest(payloads["audio/reference_mix.wav"]),
-            "handoff_sha256": _digest(payloads["handoff/handoff.json"]),
-        }
-        optional_hashes = {
-            name: _digest(data)
-            for name, data in payloads.items()
-            if name in _OPTIONAL
-        }
+        if parent:
+            _enforce_parent_locks(parent["music_ir"], music_ir, parent["handoff"])
+        handoff = _normalize_handoff(
+            music_ir, status=status, requested_changes=requested_changes,
+            locked_scopes=locked_scopes, notes=notes,
+        )
+        payloads.update({
+            _FILES["music_ir"]: _json_bytes(music_ir),
+            _FILES["resolved_ir"]: _json_bytes(render["resolved"]),
+            _FILES["reference_mix"]: wav_path.read_bytes(),
+            _FILES["handoff"]: _json_bytes(handoff),
+        })
+        state_hashes = _state_hashes(payloads, project)
+        optional_hashes = _optional_hashes(payloads)
         revision_id = _revision_id(
             parent_revision_id=parent_revision_id,
             author=author,
@@ -503,7 +570,8 @@ def export_exchange_package(
         payloads["provenance/revisions.json"] = _json_bytes(revisions)
         hashes = {name: _digest(data) for name, data in payloads.items()}
         manifest = {
-            "format": EXCHANGE_FORMAT,
+            "format": PROJECT_FORMAT if authored else EXCHANGE_FORMAT,
+            **({"fingerprints": music_ir["meta"]["composer_provenance"]} if authored else {}),
             "code_composer_version": __version__,
             "revision_id": revision_id,
             "parent_revision_id": parent_revision_id,
@@ -511,24 +579,18 @@ def export_exchange_package(
             "author": author,
             "message": str(message),
             "handoff_status": handoff["status"],
-            "files": {
-                "music_ir": "composition/music_ir.json",
-                "resolved_ir": "composition/resolved_ir.json",
-                "reference_mix": "audio/reference_mix.wav",
-                "revisions": "provenance/revisions.json",
-                "handoff": "handoff/handoff.json",
-                **({"plan": "composition/plan.json"} if "composition/plan.json" in payloads else {}),
-                **({"brief": "composition/brief.json"} if "composition/brief.json" in payloads else {}),
-            },
+            "files": _file_map(payloads),
             "hashes": hashes,
         }
         archive_payloads = {"manifest.json": _json_bytes(manifest), **payloads}
-        _zip_write(out_path, archive_payloads)
+        # A failed render or integrity check must leave an existing archive intact.
+        candidate = Path(temp) / "checkpoint.ccx"
+        _zip_write(candidate, archive_payloads)
+        validated = _read_package(candidate)
+        candidate.replace(out_path)
 
-    # Full self-validation before a package is considered exported.
-    validated = _read_package(out_path)
     if workspace is not None:
-        _sync_workspace(workspace, out_path)
+        _sync_workspace(workspace, out_path, validated)
     return {
         "package_path": str(out_path),
         "package_sha256": _digest(out_path.read_bytes()),
@@ -543,6 +605,9 @@ def _workspace_dirty(workspace: Path, state: dict[str, Any]) -> list[str]:
     for name, expected in state.get("managed_hashes", {}).items():
         path = workspace / name
         if not path.is_file() or _digest(path.read_bytes()) != expected:
+            dirty.append(name)
+    for name in _OPTIONAL.difference(state["managed_hashes"]):
+        if (workspace / name).exists():
             dirty.append(name)
     manifest_path = workspace / "manifest.json"
     if not manifest_path.is_file() or _digest(manifest_path.read_bytes()) != state.get("manifest_sha256"):
@@ -568,15 +633,22 @@ def import_exchange_package(package_path: str | Path, workspace: str | Path) -> 
         current_head = current_state.get("head_revision_id")
         incoming_head = package["manifest"]["revision_id"]
         incoming_parent = package["manifest"].get("parent_revision_id")
-        if incoming_head != current_head and incoming_parent != current_head:
+        if incoming_parent == current_head:
+            current = _workspace_parent(workspace)
+            if current["manifest"]["format"] != package["manifest"]["format"]:
+                raise ExchangePackageError("cannot change exchange format within a revision chain")
+            _enforce_parent_locks(current["music_ir"], package["music_ir"], current["handoff"])
+        elif incoming_head != current_head:
             raise DivergedExchangeError(
                 f"DIVERGED HANDOFF: workspace head={current_head}, incoming parent={incoming_parent}, incoming head={incoming_head}"
             )
 
     workspace.mkdir(parents=True, exist_ok=True)
-    _sync_workspace(workspace, Path(package_path))
+    _sync_workspace(workspace, Path(package_path), package)
     return {
         "workspace": str(workspace),
+        "format": package["manifest"]["format"],
+        "files": package["manifest"]["files"],
         "revision_id": package["manifest"]["revision_id"],
         "parent_revision_id": package["manifest"].get("parent_revision_id"),
         "status": package["handoff"]["status"],

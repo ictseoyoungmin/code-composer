@@ -1,6 +1,7 @@
 import argparse
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from ..export.delivery import export_external_delivery
 from ..export.midi import DEFAULT_PPQ
@@ -22,17 +23,12 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     ir = json.loads(args.ir_json.read_text(encoding="utf-8"))
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    wav_path = args.out_dir / "reference_mix.wav"
-    resolved_path = args.out_dir / "resolved_ir.json"
-    render_result = render_to_files(ir, wav_path, resolved_path, None)
-    delivery = export_external_delivery(
-        render_result["resolved"],
-        args.out_dir,
-        reference_wav=wav_path,
-        ppq=args.ppq,
-        stem=args.stem,
-    )
+    with TemporaryDirectory(prefix="code-composer-reference-") as tmp:
+        wav_path = Path(tmp) / "reference_mix.wav"
+        resolved = render_to_files(ir, wav_path)["resolved"]
+        delivery = export_external_delivery(
+            resolved, args.out_dir, reference_wav=wav_path, ppq=args.ppq, stem=args.stem,
+        )
     manifest = delivery["manifest"]
     print(json.dumps({
         "out_dir": str(args.out_dir),
@@ -43,6 +39,8 @@ def main(argv=None):
         "stem_sample_format": manifest["stems"]["sample_format"],
         "manifest": Path(delivery["manifest_path"]).name,
         "ppq": args.ppq,
+        "cc64_events": manifest["midi"]["cc64_events"],
+        "omitted_events": manifest["midi"]["omitted_events"],
     }, ensure_ascii=False, indent=2))
     return 0
 

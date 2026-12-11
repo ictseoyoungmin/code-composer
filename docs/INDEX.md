@@ -2,7 +2,12 @@
 
 Start with the root [`README.md`](../README.md) if you are new to Code Composer.
 
-## Current pre-release rebuild
+## Current version
+
+- [v1.20.0 editable projects](releases/v1.20.0.md) covers score edits, project exchange and delivery.
+- Files in `internal/` describe their recorded historical versions.
+
+## Architecture history
 
 - [`architecture/CR00_COMPOSER_REBUILD_BOUNDARY.md`](architecture/CR00_COMPOSER_REBUILD_BOUNDARY.md) — authoritative breaking-rebuild boundary.
 - [`maintenance/CR00_PRE_REFACTOR_FREEZE.json`](maintenance/CR00_PRE_REFACTOR_FREEZE.json) — machine-readable KEEP / REBUILD / DELETE / evidence freeze.
@@ -63,4 +68,4 @@ Historical files may mention paths or terminology that were current when that ev
 - [**CR07 — Broader Orchestration Dogfood**](architecture/CR07_BROADER_ORCHESTRATION.md) — **CLOSED**.
 - [**CR08 — Resonant Release Semantics / Plucked Instrument Tail Authority**](architecture/CR08_RESONANT_RELEASE.md) — **CLOSED**.
 
-- [**AG00 — Acoustic Guitar Contract / Architecture**](architecture/AG00_ACOUSTIC_GUITAR_ARCHITECTURE.md) — **CLOSED**; research map remains in [`AG00_ACOUSTIC_GUITAR_RESEARCH.md`](architecture/AG00_ACOUSTIC_GUITAR_RESEARCH.md). Next: **AG01 single-string audible bottleneck**.
+- [**AG00 — Acoustic Guitar Contract / Architecture**](architecture/AG00_ACOUSTIC_GUITAR_ARCHITECTURE.md) — **CLOSED**; research map remains in [`AG00_ACOUSTIC_GUITAR_RESEARCH.md`](architecture/AG00_ACOUSTIC_GUITAR_RESEARCH.md).

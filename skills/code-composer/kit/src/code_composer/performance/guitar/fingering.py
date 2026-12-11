@@ -137,6 +137,62 @@ def resolve_fingering(midi: int, authored: dict | None = None) -> dict:
     return _with_reference(midi, chosen)
 
 
+def _chord_positions(events: list[dict], track_id: str) -> dict[int, dict]:
+    """Match simultaneous notes to distinct strings with a six-bit assignment DP.
+
+    The objective minimizes total fret cost, then max fret, then the position
+    tuple in descending pitch order. Authored string/fret choices are hard locks.
+    No later onset participates in an earlier chord's assignment.
+    """
+    groups = {}
+    for i, event in enumerate(events):
+        if "midi" in event:
+            groups.setdefault(round(float(event["start_beat"]), 9), []).append(i)
+    positions = {}
+    for beat, indices in groups.items():
+        ordered = sorted(indices, key=lambda i: (-events[i]["midi"], i))
+        options = {}
+        for i in ordered:
+            note = events[i]
+            instr = (note.get("performance") or {}).get("instrument") or {}
+            first = resolve_fingering(int(note["midi"]), instr)
+            if first["authority"] != "deterministic_resolver" or len(indices) == 1:
+                options[i] = [first]
+            else:
+                options[i] = fingering_candidates(note["midi"])
+        # Each state retains the best cost and the corresponding ordered choices.
+        states = {0: (0, 0, ())}
+        for i in ordered:
+            following = {}
+            for mask, (total, high, path) in states.items():
+                for pos in options[i]:
+                    string, fret = pos["string"], pos["fret"]
+                    bit = 1 << (string - 1)
+                    if mask & bit:
+                        continue
+                    cost = (total + fret, max(high, fret), path + ((fret, string),))
+                    if mask | bit not in following or cost < following[mask | bit]:
+                        following[mask | bit] = cost
+            states = following
+            if not states:
+                labels = ", ".join(
+                    f"{events[j].get('score_event_id', j)} MIDI {events[j]['midi']} "
+                    f"strings {[p['string'] for p in options[j]]}, "
+                    f"possible (string, fret) {[(p['string'], p['fret']) for p in fingering_candidates(events[j]['midi'])]}" for j in indices
+                )
+                raise GuitarFingeringError(
+                    f"track {track_id} beat {beat:g}: same-string conflict ({labels}). "
+                    "Simultaneous notes need distinct strings. Legato needs a preceding pitched note."
+                )
+        for i, (fret, string) in zip(ordered, min(states.values())[2]):
+            if len(options[i]) == 1 and options[i][0]["authority"] != "candidate":
+                positions[i] = options[i][0]
+            else:
+                position = _realization(string, fret, "deterministic_resolver")
+                positions[i] = _with_reference(int(events[i]["midi"]), position)
+    return positions
+
+
 def realize_guitar_fingering(ir: dict, track_id: str, plan_instrument: dict) -> dict:
     out = deepcopy(ir)
     plan_patch = plan_instrument.get("patch", {}) if isinstance(plan_instrument, dict) else {}
@@ -151,13 +207,14 @@ def realize_guitar_fingering(ir: dict, track_id: str, plan_instrument: dict) -> 
     if track is None:
         raise GuitarFingeringError(f"track not found: {track_id}")
 
+    positions = _chord_positions(track.get("events", []), track_id)
     report_events = []
     for event_index, ev in enumerate(track.get("events", [])):
         if "midi" not in ev:
             continue
         perf = deepcopy(ev.get("performance") or {})
         authored = perf.get("instrument") if isinstance(perf.get("instrument"), dict) else None
-        realization = resolve_fingering(int(ev["midi"]), authored)
+        realization = positions[event_index]
         perf["guitar_realization"] = deepcopy(realization)
         ev["performance"] = perf
         report_events.append({

@@ -177,3 +177,115 @@ def test_external_delivery_rejects_missing_reference_wav(tmp_path):
     ir = _load("examples/basic/demo_ir.json")
     with pytest.raises(DeliveryExportError, match="does not exist"):
         export_external_delivery(ir, tmp_path / "delivery", reference_wav=tmp_path / "missing.wav")
+
+
+def test_failed_delivery_does_not_leave_partial_outputs_or_change_prior_files(tmp_path, monkeypatch):
+    import pytest
+    from code_composer.export.midi import MidiExportError
+
+    source = ROOT / "skills/code-composer/kit/fixtures/synthetic-minimal-ir.json"
+    out = tmp_path / "delivery"
+    with pytest.raises(MidiExportError, match="ppq"):
+        delivery_main([str(source), str(out), "--ppq", "12"])
+    assert not out.exists()
+    with pytest.raises(DeliveryExportError, match="filename"):
+        delivery_main([str(source), str(out), "--stem", "../unexpected"])
+    assert not (tmp_path / "unexpected.mid").exists()
+
+    assert delivery_main([str(source), str(out)]) == 0
+    (out / "notes.txt").write_bytes(b"unrelated")
+    snapshot = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    replace = Path.replace
+    def fail_manifest(self, target):
+        if self.name == "manifest.json" and self.parent.name == "bundle":
+            raise OSError("simulated publication failure")
+        return replace(self, target)
+    monkeypatch.setattr(Path, "replace", fail_manifest)
+    with pytest.raises(OSError, match="publication failure"):
+        delivery_main([str(source), str(out), "--stem", "changed"])
+    assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == snapshot
+
+
+def test_automated_pan_stem_is_absolute_and_overrides_route(tmp_path):
+    ir = _load("skills/code-composer/kit/fixtures/synthetic-minimal-ir.json")
+    ir["mix"]["graph"] = {"tracks": {"probe": {"pan": -1.0}}}
+    ir["automation"] = [{"id": "pan", "target": "track.probe.pan", "mode": "absolute",
+                         "points": [{"beat": 0, "value": 1.0}]}]
+    result = export_track_stems(ir, tmp_path)
+    audio = _float_wav(tmp_path / result["tracks"][0]["file"])["audio"]
+    assert np.max(np.abs(audio[:, 0])) < 1e-12
+    assert np.max(np.abs(audio[:, 1])) > 0
+
+
+def test_refresh_prunes_only_unchanged_generated_tracks_and_restores_them_on_error(tmp_path, monkeypatch):
+    import pytest
+
+    ir = _load("skills/code-composer/kit/fixtures/synthetic-minimal-ir.json")
+    ir["tracks"] += [dict(ir["tracks"][0], id=name) for name in ("answer", "bridge")]
+    wav = tmp_path / "mix.wav"
+    out = tmp_path / "delivery"
+    render_to_files(ir, wav)
+    export_external_delivery(ir, out, reference_wav=wav, stem="old")
+    own_paths = [out / "midi/03_bridge.mid", out / "stems/03_bridge.wav",
+                 out / "midi/04_personal.mid", out / "stems/04_personal.wav"]
+    for path in own_paths:
+        path.write_bytes(b"producer edit")
+    previous = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    ir["tracks"] = ir["tracks"][:1]
+    render_to_files(ir, wav)
+    replace = Path.replace
+
+    def error_at_end(self, target):
+        if self.name == "manifest.json" and self.parent.name == "bundle":
+            assert not (out / "midi/02_answer.mid").exists()
+            assert not (out / "stems/02_answer.wav").exists()
+            raise OSError("failed at final step")
+        return replace(self, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", error_at_end)
+        with pytest.raises(OSError, match="final step"):
+            export_external_delivery(ir, out, reference_wav=wav, stem="new")
+    assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == previous
+    export_external_delivery(ir, out, reference_wav=wav, stem="new")
+    assert (out / "new.mid").is_file() and not (out / "old.mid").exists()
+    assert not (out / "midi/02_answer.mid").exists()
+    assert not (out / "stems/02_answer.wav").exists()
+    assert all(path.read_bytes() == b"producer edit" for path in own_paths)
+
+
+def test_corrupt_staged_files_and_misaligned_reference_fail_before_publication(tmp_path, monkeypatch):
+    import pytest
+    import wave
+    from code_composer.export import delivery
+
+    ir = _load("skills/code-composer/kit/fixtures/synthetic-minimal-ir.json")
+    wav, out = tmp_path / "ref.wav", tmp_path / "out"
+    with wave.open(str(wav), "wb") as short:
+        short.setparams((2, 2, 8000, 1, "NONE", ""))
+        short.writeframes(bytes(4))
+    with pytest.raises(DeliveryExportError, match="timeline"):
+        export_external_delivery(ir, out, reference_wav=wav)
+    assert not out.exists()
+    render_to_files(ir, wav)
+    original = delivery._build_delivery
+
+    def damage(*args):
+        manifest = original(*args)
+        stage = args[1]
+        if failure == "missing":
+            (stage / "midi/01_probe.mid").unlink()
+        elif failure == "hash":
+            (stage / "resolved_ir.json").write_bytes(b"{}")
+        elif failure == "length":
+            stem = stage / "stems/01_probe.wav"
+            stem.write_bytes(stem.read_bytes()[:-8])
+            manifest["tracks"][0]["stem"]["sha256"] = sha256(stem.read_bytes()).hexdigest()
+            (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        return manifest
+
+    monkeypatch.setattr(delivery, "_build_delivery", damage)
+    for failure, message in (("missing", "file set"), ("hash", "hash mismatch"), ("length", "misaligned")):
+        with pytest.raises(DeliveryExportError, match=message):
+            export_external_delivery(ir, out, reference_wav=wav)
+        assert not out.exists()

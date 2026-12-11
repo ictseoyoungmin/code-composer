@@ -14,12 +14,19 @@ import code_composer  # noqa: E402
 
 def main() -> int:
     version = (SKILL / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "1.19.2", f"unexpected release version: {version}"
+    assert version == "1.20.0", f"unexpected release version: {version}"
     assert code_composer.__version__ == version, "package / Skill VERSION mismatch"
 
     for relative in (".codex-plugin/plugin.json", ".claude-plugin/plugin.json"):
         manifest = json.loads((ROOT / relative).read_text(encoding="utf-8"))
         assert manifest["version"] == version, f"{relative} version mismatch"
+
+    surface = json.loads((KIT / "surface.json").read_text(encoding="utf-8"))
+    assert surface["version"] == version, "installed agent surface version mismatch"
+
+    if "--runtime" in sys.argv:
+        from code_composer.audio.engines.registry import registered_engines
+        assert sorted(surface["instrument_engines"]["builtins"]) == list(registered_engines()), "installed engine list mismatch"
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert f"version-v{version}-" in readme, "README version badge mismatch"

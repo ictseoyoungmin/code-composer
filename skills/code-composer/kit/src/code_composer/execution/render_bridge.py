@@ -204,6 +204,8 @@ def compile_performance_score_to_render_ir(plan: dict, score: dict) -> dict:
                 event,
                 _section_id_at(plan, float(event["start_beat"])),
             ))
+            if plan_instruments[plan_track["instrument"]]["engine"] == "acoustic_guitar":
+                events[-1]["score_event_id"] = event["id"]
         tracks.append({
             "id": track_id,
             "instrument": plan_track["instrument"],
@@ -213,6 +215,7 @@ def compile_performance_score_to_render_ir(plan: dict, score: dict) -> dict:
 
     mix_cfg = score["render"]["mix"]
     routes = {}
+    automation = []
     for item in mix_cfg["tracks"]:
         routes[item["track"]] = {
             "gain": float(item["gain"]),
@@ -220,6 +223,15 @@ def compile_performance_score_to_render_ir(plan: dict, score: dict) -> dict:
             "output": "music",
             "sends": {"room": float(item["reverb_send"])},
         }
+
+        for name, points in sorted(item.get("automation", {}).items()):
+            if points[-1]["beat"] > _timeline_end(plan) + 1e-9:
+                raise PerformanceBridgeError(f"track {item['track']} automation exceeds piece timeline")
+            target = f"track.{item['track']}.{name}"
+            automation.append({
+                "id": target, "target": target, "points": deepcopy(points),
+                "mode": "multiply" if name == "gain" else "absolute",
+            })
 
     graph = {
         "tracks": routes,
@@ -281,6 +293,19 @@ def compile_performance_score_to_render_ir(plan: dict, score: dict) -> dict:
             "graph": graph,
         },
     }
+
+    if automation:
+        ir["automation"] = automation
+    if "piano_headroom_db" in score["render"]:
+        for track in tracks:
+            if plan_instruments[track["instrument"]]["engine"] == "piano":
+                track["piano_headroom_db"] = float(score["render"]["piano_headroom_db"])
+
+    # Older IR uses an implicit quarter-note beat. Keep that representation
+    # byte-stable while retaining all other meters for downstream interchange.
+    beat_unit = int(plan["transport"]["meter"]["beat_unit"])
+    if beat_unit != 4:
+        ir["transport"]["beat_unit"] = beat_unit
 
     try:
         validate_ir(ir)
